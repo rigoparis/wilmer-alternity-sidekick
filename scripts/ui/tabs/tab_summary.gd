@@ -24,6 +24,7 @@ var _last_resorts_tracker: DamageTrack
 var _last_resorts_actions_host: Container
 var _rendered_recovery_damage: Array = [-1, -1, -1]
 var _rendered_last_resorts_state: Array = [-1, -1, -1]
+var _rendered_action_check_step: int = -999
 
 
 func watched_sections() -> Array:
@@ -70,7 +71,13 @@ func _can_update_damage_in_place(sections: PackedStringArray) -> bool:
 	if _damage_trackers.is_empty():
 		return false
 	for s in sections:
-		if s != String(CharacterDoc.DAMAGE) and s != String(CharacterDoc.SKILLS):
+		if s != String(CharacterDoc.DAMAGE):
+			return false
+	# Crossing the Dazed threshold (>50% damage) changes action_check.step and die,
+	# which live outside the damage widget; fall back to full rebuild when that flips.
+	if ctx != null and ctx.doc != null:
+		var current_step := AlternityNum.as_int(ctx.doc.summary().get("action_check", {}).get("step", -999), -999)
+		if current_step != _rendered_action_check_step:
 			return false
 	return true
 
@@ -105,6 +112,7 @@ func _update_damage_in_place() -> void:
 
 	if _shield_host != null and is_instance_valid(_shield_host):
 		_render_shield(_shield_host, raw.get("temporary_durability", {}))
+		layout_changed.emit()
 
 	var rebought := AlternityNum.as_int(raw.get("last_resorts_rebought", 0))
 	var summary := ctx.doc.summary()
@@ -118,6 +126,7 @@ func _update_damage_in_place() -> void:
 
 func build(container: Container) -> void:
 	var summary := ctx.doc.summary()
+	_rendered_action_check_step = AlternityNum.as_int(summary.get("action_check", {}).get("step", -999), -999)
 
 	# Kept out of the Summary tab temporarily while validation rules are audited.
 	# _build_validations(container, summary)
@@ -152,7 +161,31 @@ func build(container: Container) -> void:
 		_build_achievements(container)
 		_build_species_notes(container)
 
+	_build_active_fx(container)
 	_build_notes(container)
+
+
+func _build_active_fx(container: Container) -> void:
+	var effects: Dictionary = ctx.doc.raw().get("active_fx_effects", {})
+	if effects.is_empty():
+		return
+	var box := Widgets.section(container, "Active FX", ctx.palette)
+	for effect_name in effects:
+		var effect: Dictionary = effects[effect_name]
+		var card := Widgets.section(box, String(effect_name), ctx.palette)
+		Widgets.muted_text(card, "%s · %s · rank %d" % [String(effect.get("caster_name", "Caster")), String(effect.get("degree", "")), int(effect.get("rank", 0))], ctx.palette)
+		var power := ctx.rules.fx.get_specialty_skill(String(effect_name))
+		Widgets.muted_text(card, String(power.get("description", "")), ctx.palette, Widgets.FONT_DETAIL)
+		Widgets.muted_text(card, "End this effect when its in-game duration or conditions expire.", ctx.palette, Widgets.FONT_CAPTION)
+		var dismiss := Button.new()
+		dismiss.text = "End " + String(effect_name)
+		dismiss.clip_text = true
+		dismiss.custom_minimum_size.y = 36
+		dismiss.pressed.connect(func():
+			ctx.doc.apply([CharacterDoc.FX, CharacterDoc.DAMAGE], func(character):
+				character.get("active_fx_effects", {}).erase(effect_name))
+			save_requested.emit())
+		card.add_child(dismiss)
 
 
 ## Rule violations first: an over-spent budget or an illegal choice is the thing
@@ -396,6 +429,8 @@ func _render_shield(container: Container, temp: Dictionary) -> void:
 	title_lbl.add_theme_color_override("font_color", palette.accent)
 	title_lbl.add_theme_font_size_override("font_size", Widgets.FONT_BODY)
 	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title_lbl.custom_minimum_size = Vector2(1, 0)
 	header.add_child(title_lbl)
 
 	var dismiss_btn := Button.new()
@@ -1461,6 +1496,8 @@ func _roll_skill(skill: Dictionary) -> void:
 	if ctx == null or ctx.checks == null or ctx.doc == null:
 		return
 	await ctx.checks.run(ctx.doc, skill)
+	if is_instance_valid(self):
+		save_requested.emit()
 
 
 func _open_detail(skill: Dictionary) -> void:

@@ -412,17 +412,25 @@ func _build_row(parent: Container, skill: Dictionary, is_broad: bool) -> void:
 	# Specialty row
 	var stacked := _stacked
 
+	var row_parent: Container = parent
+	if stacked:
+		var item_container := VBoxContainer.new()
+		item_container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		item_container.add_theme_constant_override("separation", 2)
+		parent.add_child(item_container)
+		row_parent = item_container
+
 	var row := HBoxContainer.new()
 	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_theme_constant_override("separation", Widgets.GAP_ROW)
-	parent.add_child(row)
+	row_parent.add_child(row)
 
 	var control_row := row
 	if stacked:
 		control_row = HBoxContainer.new()
 		control_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		control_row.add_theme_constant_override("separation", Widgets.GAP_ROW)
-		parent.add_child(control_row)
+		row_parent.add_child(control_row)
 
 		# Indented to start exactly under the name -- 18px of indent plus the
 		# 32px buy box -- and NOT expanded to push them right. Right-aligned,
@@ -532,6 +540,8 @@ func _score_label(score: Dictionary, palette: ThemePalette) -> Label:
 		AlternityNum.as_int(score.get("good", 0)),
 		AlternityNum.as_int(score.get("amazing", 0)),
 	]
+	label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	label.custom_minimum_size = Vector2(1, 0)
 	label.tooltip_text = "Current check score: Ordinary / Good / Amazing"
 	label.add_theme_color_override("font_color", palette.muted)
 	label.add_theme_font_size_override("font_size", Widgets.FONT_CAPTION)

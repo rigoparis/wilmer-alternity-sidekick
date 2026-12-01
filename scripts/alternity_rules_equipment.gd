@@ -210,6 +210,14 @@ func carried_equipment(character: Dictionary) -> Array:
 	return rows
 
 
+## Total carried mass without computing attack forms or armor rows.
+func carried_mass(character: Dictionary) -> float:
+	var total := 0.0
+	for row in carried_equipment(character):
+		total += AlternityNum.as_float(row.get("total_mass", 0.0))
+	return total
+
+
 func equipment_summary(character: Dictionary) -> Dictionary:
 	var rows := carried_equipment(character)
 	var total_mass := 0.0
@@ -309,6 +317,8 @@ func attack_forms_for_character(character: Dictionary) -> Array:
 		form["slot"] = String(row.get("slot", ""))
 		forms.append(form)
 	for form in _get_parent().mutations.mutation_attack_forms(character):
+		forms.append(form)
+	for form in _get_parent().cybertech.cybertech_attack_forms(character):
 		forms.append(form)
 	for form in psionic_attack_forms(character):
 		forms.append(form)
@@ -608,19 +618,26 @@ func _combat_skill_score(character: Dictionary, skill_id: int) -> Dictionary:
 		else:
 			return _untrained_combat_score(character, String(skill.get("stat", "STR")), 1)
 
-	var abilities: Dictionary = _get_parent().effective_abilities(character)
+	var parent = _get_parent()
+	var abilities: Dictionary = parent.effective_abilities(character)
 	var selected_skill_id: int = AlternityNum.as_int(use_skill.get("id", skill_id))
-	var rank_bonus: int = 0 if String(use_skill.get("type", "")) == "broad" else _get_parent().skill_rank(character, selected_skill_id)
-	var ordinary: int = AlternityNum.as_int(abilities.get(String(use_skill.get("stat", "STR")), 10)) + rank_bonus
+	var ability := String(use_skill.get("stat", "STR"))
+	var rank_bonus: int = 0 if String(use_skill.get("type", "")) == "broad" else parent.skill_rank(character, selected_skill_id)
+	var ordinary: int = AlternityNum.as_int(abilities.get(ability, 10)) + rank_bonus
 	var step := 1 if String(use_skill.get("type", "")) == "broad" else 0
-	step += _get_parent()._species_skill_step_bonus(character, selected_skill_id)
-	step += _get_parent().mutations.mutation_skill_step_bonus(character, selected_skill_id)
-	step += _get_parent().dazed_penalty(character)
+	step += parent._species_skill_step_bonus(character, selected_skill_id)
+	step += parent.mutations.mutation_skill_step_bonus(character, selected_skill_id)
+	step += parent.dazed_penalty(character)
+	if ability == "STR" or ability == "DEX":
+		step += AlternityNum.as_int(parent.encumbrance(character).get("penalty", 0))
+	var parent_broad_id: int = selected_skill_id if String(use_skill.get("type", "")) == "broad" else AlternityNum.as_int(use_skill.get("broad_id", -1))
+	var effect_skill := use_skill.duplicate()
+	effect_skill["broad_name"] = String(parent.get_skill_by_id(parent_broad_id).get("name", ""))
+	step += FxEffects.modifier(character, "skill", effect_skill)
 	
 	# Mindwalker profession bonus (-1 step to focused broad skill and its specialties)
 	if AlternityNum.as_int(character.get("profession_id", 0)) == 6:
-		var broad_id: int = selected_skill_id if String(use_skill.get("type", "")) == "broad" else AlternityNum.as_int(use_skill.get("broad_id", -1))
-		if AlternityNum.as_int(character.get("mindwalker_psionic_focus", -1)) == broad_id:
+		if AlternityNum.as_int(character.get("mindwalker_psionic_focus", -1)) == parent_broad_id:
 			step -= 1
 
 	# Combat Spec profession bonus (-1 step to the chosen combat specialty skill)
@@ -745,7 +762,9 @@ func _normalize_equipment(character: Dictionary) -> void:
 	for custom_item in equipment.get("custom_items", []):
 		if typeof(custom_item) != TYPE_DICTIONARY:
 			continue
-		var normalized := _normalize_equipment_item(custom_item.duplicate(true), _next_custom_equipment_id_from_list(custom_items))
+		var existing_id := String(custom_item.get("id", ""))
+		var fallback_id := existing_id if not existing_id.is_empty() else _next_custom_equipment_id_from_list(custom_items)
+		var normalized := _normalize_equipment_item(custom_item.duplicate(true), fallback_id)
 		custom_items.append(normalized)
 	equipment["custom_items"] = custom_items
 	equipment.erase("_custom_items_by_id")
@@ -758,8 +777,9 @@ func _normalize_equipment(character: Dictionary) -> void:
 		var item_id := String(row.get("item_id", ""))
 		if item_id.is_empty():
 			continue
+		var existing_line_id := String(row.get("line_id", ""))
 		var normalized_row := {
-			"line_id": String(row.get("line_id", _next_equipment_line_id_from_list(carried))),
+			"line_id": existing_line_id if not existing_line_id.is_empty() else _next_equipment_line_id_from_list(carried),
 			"item_id": item_id,
 			"quantity": max(1, AlternityNum.as_int(row.get("quantity", 1))),
 			"equipped": bool(row.get("equipped", false)),

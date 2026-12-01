@@ -49,6 +49,12 @@ func _build() -> void:
 	heading.add_theme_font_size_override("font_size", Widgets.FONT_SECTION_TITLE)
 	box.add_child(heading)
 
+	var done := Button.new()
+	done.text = "Close"
+	done.custom_minimum_size = Vector2(0, 44)
+	done.add_theme_stylebox_override("normal", Widgets.flat_style(_palette.surface_soft, _palette.border, 6))
+	done.pressed.connect(func(): close(null))
+
 	if _service == null:
 		Widgets.muted_text(box, "Theme service unavailable.", _palette)
 	else:
@@ -70,10 +76,17 @@ func _build() -> void:
 			var index: int = i
 			button.pressed.connect(func():
 				_service.set_theme(index)
+				_palette = _service.palette()
+				panel.remove_theme_stylebox_override("panel")
+				panel.add_theme_stylebox_override("panel", Widgets.flat_style(_palette.surface, _palette.border, 8, true))
+				heading.add_theme_color_override("font_color", _palette.accent)
+				done.remove_theme_stylebox_override("normal")
+				done.add_theme_stylebox_override("normal", Widgets.flat_style(_palette.surface_soft, _palette.border, 6))
 				for b_idx in buttons.size():
 					var b := buttons[b_idx]
 					var active := (b_idx == index)
 					b.button_pressed = active
+					b.remove_theme_stylebox_override("normal")
 					b.add_theme_stylebox_override(
 						"normal",
 						Widgets.flat_style(_palette.surface_soft, _palette.accent if active else _palette.border, 6)
@@ -83,9 +96,4 @@ func _build() -> void:
 			buttons.append(button)
 			box.add_child(button)
 
-	var done := Button.new()
-	done.text = "Close"
-	done.custom_minimum_size = Vector2(0, 44)
-	done.add_theme_stylebox_override("normal", Widgets.flat_style(_palette.surface_soft, _palette.border, 6))
-	done.pressed.connect(func(): close(null))
 	box.add_child(done)

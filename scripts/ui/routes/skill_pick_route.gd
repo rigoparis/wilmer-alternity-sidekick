@@ -21,6 +21,7 @@ const NO_ABILITY := "All"
 
 var _palette: ThemePalette
 var _rules: AlternityRules
+var _character: Dictionary = {}
 var _heading: String = "What should they roll?"
 
 ## Skills the GM reaches for most, offered above the search.
@@ -41,6 +42,8 @@ var _shortcuts_grid: GridContainer
 func configure(props: Dictionary) -> void:
 	_palette = props.get("palette", ThemePalette.new())
 	_rules = props.get("rules")
+	var given_char = props.get("character", {})
+	_character = given_char if typeof(given_char) == TYPE_DICTIONARY else {}
 	_heading = String(props.get("title", _heading))
 	var given = props.get("shortcuts", [])
 	_shortcuts = given if typeof(given) == TYPE_ARRAY else []
@@ -225,6 +228,8 @@ func _refresh() -> void:
 
 
 func _matches(skill: Dictionary) -> bool:
+	if not _character.is_empty() and _rules != null and not _rules.is_entry_available(_character, skill):
+		return false
 	if _ability != NO_ABILITY and String(skill.get("stat", "")) != _ability:
 		return false
 	if _query.is_empty():

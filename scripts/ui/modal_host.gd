@@ -43,12 +43,24 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_relayout)
 	_update_theme()
 	var service := get_node_or_null("/root/ThemeService")
-	if service != null and service.has_signal("theme_changed"):
-		service.theme_changed.connect(_update_theme)
+	if service != null and service.has_signal("palette_changed"):
+		service.palette_changed.connect(_on_palette_changed)
+
+
+func _exit_tree() -> void:
+	if get_viewport() != null and get_viewport().size_changed.is_connected(_relayout):
+		get_viewport().size_changed.disconnect(_relayout)
+	var service := get_node_or_null("/root/ThemeService")
+	if service != null and service.has_signal("palette_changed") and service.palette_changed.is_connected(_on_palette_changed):
+		service.palette_changed.disconnect(_on_palette_changed)
+
+
+func _on_palette_changed(_palette: ThemePalette) -> void:
+	_update_theme()
 
 
 func _update_theme() -> void:
-	if _frames == null:
+	if _frames == null or not is_inside_tree():
 		return
 	if get_tree() != null and get_tree().root != null and get_tree().root.theme != null:
 		_frames.theme = get_tree().root.theme
@@ -118,6 +130,21 @@ func dismiss_top() -> void:
 	visible = not _entries.is_empty()
 
 
+## Remove a specific presented route anywhere in the stack and free its frame.
+func dismiss(route: RouteScene) -> bool:
+	for i in range(_entries.size() - 1, -1, -1):
+		if _entries[i]["route"] == route:
+			var entry: Dictionary = _entries[i]
+			_entries.remove_at(i)
+			var frame: Control = entry["frame"]
+			if is_instance_valid(frame):
+				frame.queue_free()
+			_refresh_interactivity()
+			visible = not _entries.is_empty()
+			return true
+	return false
+
+
 func _refresh_interactivity() -> void:
 	for i in _entries.size():
 		var route: RouteScene = _entries[i]["route"]
@@ -139,7 +166,7 @@ func _relayout() -> void:
 func _layout_entry(entry: Dictionary) -> void:
 	var route: RouteScene = entry["route"]
 	var frame: Control = entry["frame"]
-	if not is_instance_valid(route) or not is_instance_valid(frame):
+	if not is_instance_valid(route) or not is_instance_valid(frame) or get_viewport() == null:
 		return
 
 	var viewport_size := get_viewport().get_visible_rect().size

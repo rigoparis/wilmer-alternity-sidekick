@@ -73,9 +73,13 @@ func _on_viewport_resized() -> void:
 
 
 func watched_sections() -> Array:
-	# FX draws on Will and Constitution, and the setting decides which broads
-	# exist at all.
-	return [CharacterDoc.FX, CharacterDoc.ABILITIES, CharacterDoc.SKILLS, CharacterDoc.META]
+	# FX draws on Will/Constitution, setting/supplements/optional rules, achievements
+	# (energy pool bonus), and overall SP budget (perks/flaws/cybertech/skills).
+	return [
+		CharacterDoc.FX, CharacterDoc.ABILITIES, CharacterDoc.SKILLS, CharacterDoc.META,
+		CharacterDoc.OPTIONAL_RULES, CharacterDoc.ACHIEVEMENTS, CharacterDoc.PERKS_FLAWS,
+		CharacterDoc.CYBERTECH, CharacterDoc.SUPPLEMENTS,
+	]
 
 
 func unbind() -> void:
@@ -531,6 +535,7 @@ func _set_editing_powers(editing: bool) -> void:
 			_render_powers_panel_desktop(_selected_host)
 		else:
 			_render_powers_panel_mobile(_selected_host)
+		layout_changed.emit()
 
 
 func _render_powers_panel_desktop(host: Container) -> void:
@@ -796,8 +801,14 @@ func _build_picker(container: Container) -> void:
 func _open_detail(skill: Dictionary) -> void:
 	if ctx.router == null:
 		return
-	await ctx.router.push(DETAIL_ROUTE, {
+	var name_text := String(skill.get("name", ""))
+	var answer = await ctx.router.push(DETAIL_ROUTE, {
 		"palette": ctx.palette,
 		"data": skill,
 		"title": String(skill.get("name", "")),
+		"skill": skill,
+		"can_roll": ctx.can_roll() and not ctx.rules.fx.get_specialty_skill(name_text).is_empty() and not ctx.rules.fx.is_fx_skill_permanent(ctx.doc.raw(), name_text),
 	})
+	if is_instance_valid(self) and answer is Dictionary and bool(answer.get("roll", false)):
+		await ctx.checks.run(ctx.doc, skill)
+		if is_instance_valid(self): save_requested.emit()

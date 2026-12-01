@@ -238,6 +238,18 @@
 					"range": "Personal",
 					"score": "4/2/1",
 					"type": "LI/O"
+				},
+				{
+					"base_die": "+d4",
+					"clip_size": "-",
+					"damage": "d4w/d4+1w/d4+2w",
+					"hide": "3",
+					"mass": "",
+					"name": "BattleKlaw",
+					"note": "Quality: Ordinary",
+					"range": "Personal",
+					"score": "4/2/1",
+					"type": "LI/O"
 				}
 			],
 			"carried_count": 0,

@@ -81,10 +81,11 @@ var _still_for: float = 0.0
 var _elapsed: float = 0.0
 var _attempt: int = 0
 var _rolling: bool = false
-var _palette: ThemePalette
+var _palette: ThemePalette = ThemePalette.new()
+var _tray_root: Node3D
 
 ## Launch aim parameters: simulated hand entry point and aim target in 3D.
-var _aim_hand: Vector3 = Vector3(3.6, 3.2, 1.2)
+var _aim_hand: Vector3 = Vector3(3.6, DROP_HEIGHT, 1.2)
 var _aim_target: Vector3 = Vector3(0.0, 0.5, 0.0)
 var _aim_force_tier: int = 2 # 1 = Soft, 2 = Medium, 3 = Hard, 4 = Max
 var _continuous_strength: float = -1.0
@@ -108,7 +109,7 @@ func _ready() -> void:
 
 
 func configure(palette: ThemePalette, font: Font = null) -> void:
-	_palette = palette
+	_palette = palette if palette != null else ThemePalette.new()
 	_label_font = font
 	_build_tray()
 
@@ -185,13 +186,13 @@ func _launch(body: RigidBody3D, index: int) -> void:
 	# Clustered hand spawn with slight jitter so dice don't overlap before first step
 	var count := maxi(1, _shapes.size())
 	var cluster_offset := Vector3.ZERO
-	if count > 1:
-		var angle := (TAU * float(index)) / float(count)
-		cluster_offset = Vector3(cos(angle), _rng.randf_range(-0.15, 0.15), sin(angle)) * (DIE_RADIUS * 0.9)
 	# Usual checks contain two or three dice. Separate their bounding spheres
 	# so the solver doesn't eject overlapping dice sideways on the first step.
 	if count <= 4:
 		cluster_offset = Vector3((float(index) - float(count - 1) * 0.5) * (DIE_RADIUS * 2.0 + 0.1), 0, 0)
+	else:
+		var angle := (TAU * float(index)) / float(count)
+		cluster_offset = Vector3(cos(angle), _rng.randf_range(-0.15, 0.15), sin(angle)) * (DIE_RADIUS * 0.9)
 
 	var spawn_pos := _aim_hand + cluster_offset
 	# Clamp inside tray walls with margin
@@ -238,8 +239,9 @@ func _launch(body: RigidBody3D, index: int) -> void:
 		horiz_vel.z + jitter_z
 	)
 
-	# Tumbling spin based on force
-	var spin_mag := lerpf(12.0, 32.0, float(_aim_force_tier) / 4.0)
+	# Tumbling spin based on force (honouring continuous pull strength when set)
+	var spin_t := _continuous_strength if _continuous_strength >= 0.0 else (float(_aim_force_tier) / 4.0)
+	var spin_mag := lerpf(12.0, 32.0, spin_t)
 	body.angular_velocity = Vector3(
 		_rng.randf_range(-spin_mag, spin_mag),
 		_rng.randf_range(-spin_mag, spin_mag),
@@ -423,7 +425,7 @@ func _die_material() -> PhysicsMaterial:
 ## A die is a physical thing in a lit scene, not a surface in the UI.
 func _die_face_material() -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
-	material.albedo_color = _palette.text if _palette != null else Color(0.9, 0.92, 0.95)
+	material.albedo_color = _palette.text
 	material.metallic = 0.0
 	material.roughness = 0.55
 	return material
@@ -431,10 +433,17 @@ func _die_face_material() -> StandardMaterial3D:
 
 ## The colour the numbers are drawn in: dark, to read against a pale die.
 func _number_colour() -> Color:
-	return _palette.background if _palette != null else Color(0.05, 0.07, 0.10)
+	return _palette.background
 
 
 func _build_tray() -> void:
+	if _tray_root != null and is_instance_valid(_tray_root):
+		remove_child(_tray_root)
+		_tray_root.queue_free()
+	_tray_root = Node3D.new()
+	_tray_root.name = "TrayGeometry"
+	add_child(_tray_root)
+
 	var floor_body := StaticBody3D.new()
 	floor_body.name = "TrayFloor"
 	floor_body.collision_layer = 1 << (LAYER_FLOOR - 1)
@@ -447,7 +456,7 @@ func _build_tray() -> void:
 	floor_shape.shape = floor_box
 	floor_shape.position = Vector3(0, -WALL_THICKNESS * 0.5, 0)
 	floor_body.add_child(floor_shape)
-	add_child(floor_body)
+	_tray_root.add_child(floor_body)
 
 	var floor_mesh := MeshInstance3D.new()
 	var plane := BoxMesh.new()
@@ -455,10 +464,10 @@ func _build_tray() -> void:
 	floor_mesh.mesh = plane
 	floor_mesh.position = Vector3(0, -WALL_THICKNESS * 0.5, 0)
 	var felt := StandardMaterial3D.new()
-	felt.albedo_color = _palette.surface if _palette != null else Color(0.1, 0.12, 0.16)
+	felt.albedo_color = _palette.surface
 	felt.roughness = 0.95
 	floor_mesh.material_override = felt
-	add_child(floor_mesh)
+	_tray_root.add_child(floor_mesh)
 
 	# Four walls, plus a lid. The lid is not decoration: without it a die thrown
 	# hard enough leaves the tray, and a die that has left has no face to read.
@@ -471,7 +480,7 @@ func _build_tray() -> void:
 		[Vector3(0, WALL_HEIGHT, 0), Vector3(span, WALL_THICKNESS, span)],
 	]
 	var rim := StandardMaterial3D.new()
-	rim.albedo_color = _palette.surface_soft if _palette != null else Color(0.15, 0.18, 0.22)
+	rim.albedo_color = _palette.surface_soft
 	rim.roughness = 0.9
 
 	for i in walls.size():
@@ -486,7 +495,7 @@ func _build_tray() -> void:
 		shape_node.shape = box
 		wall.position = spec[0]
 		wall.add_child(shape_node)
-		add_child(wall)
+		_tray_root.add_child(wall)
 
 		# The last entry is the lid, which the camera looks down through. Giving
 		# it a mesh would hide the dice; the four sides get one so the tray has
@@ -499,7 +508,7 @@ func _build_tray() -> void:
 		wall_mesh.mesh = wall_box
 		wall_mesh.position = spec[0]
 		wall_mesh.material_override = rim
-		add_child(wall_mesh)
+		_tray_root.add_child(wall_mesh)
 
 
 ## Read the dice where they lie, without waiting.

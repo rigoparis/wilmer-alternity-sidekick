@@ -141,14 +141,19 @@ func hosts() -> Array:
 func poll() -> void:
 	if _socket == null:
 		return
-	while _socket.get_available_packet_count() > 0:
+	var processed := 0
+	while _socket.get_available_packet_count() > 0 and processed < 64:
+		processed += 1
 		# The packet first, then the sender. PacketPeerUDP fills in the address and
 		# port as part of receiving, so reading them beforehand yields ":0" and the
 		# answer goes nowhere. (ENet's peer accessor is the other way round, which
 		# is exactly why this is worth stating.)
-		var message = _decode(_socket.get_packet())
+		var raw := _socket.get_packet()
 		var from_address := _socket.get_packet_ip()
 		var from_port := _socket.get_packet_port()
+		if raw.size() > 8192:
+			continue
+		var message = _decode(raw)
 		if typeof(message) != TYPE_DICTIONARY:
 			continue
 		if _answering:
@@ -181,18 +186,23 @@ func _record(message: Dictionary, address: String) -> void:
 		return
 	if AlternityNum.as_int(message.get("protocol", 0)) != PROTOCOL_VERSION:
 		return
+	var port := AlternityNum.as_int(message.get("port", 0))
+	if port < 1 or port > 65535:
+		return
 	var entry := {
 		"address": address,
-		"port": AlternityNum.as_int(message.get("port", 0)),
+		"port": port,
 		"campaign_name": String(message.get("campaign_name", "A campaign")),
 		"campaign_id": String(message.get("campaign_id", "")),
 		"seen_at": int(Time.get_unix_time_from_system()),
 	}
 	# Keyed by address, so repeated questions refresh one entry rather than
-	# growing the list once per second.
-	var known: bool = _found.has(address)
+	# growing the list once per second. Re-emit if the host switched campaigns
+	# or ports on the same IP.
+	var prev = _found.get(address, null)
+	var changed: bool = prev == null or String(prev.get("campaign_id", "")) != entry["campaign_id"] or AlternityNum.as_int(prev.get("port", 0)) != port
 	_found[address] = entry
-	if not known:
+	if changed:
 		host_found.emit(address, entry["port"], entry["campaign_name"], entry["campaign_id"])
 
 
@@ -209,7 +219,4 @@ func is_running() -> bool:
 
 
 func _decode(raw: PackedByteArray) -> Variant:
-	var json := JSON.new()
-	if json.parse(raw.get_string_from_utf8()) != OK:
-		return null
-	return json.get_data()
+	return JsonUtil.parse(raw.get_string_from_utf8())

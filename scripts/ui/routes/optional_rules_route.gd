@@ -26,6 +26,8 @@ var _changed_supplements: Dictionary = {}
 var _confirm_text: String = "Done"
 var _options_list: VBoxContainer
 var _rebuild_queued: bool = false
+var _table_locked: bool = false
+var _table_settings: bool = false
 
 
 ## props: palette, rules, character (the raw dictionary, read-only here).
@@ -33,6 +35,8 @@ func configure(props: Dictionary) -> void:
 	_palette = props.get("palette", ThemePalette.new())
 	_rules = props.get("rules", null)
 	_character = props.get("character", {})
+	_table_locked = bool(props.get("table_locked", false))
+	_table_settings = bool(props.get("table_settings", false))
 	# The new-hero flow relabels this to "Create Hero", since there the button
 	# does not just close a settings screen -- it makes the character.
 	_confirm_text = String(props.get("confirm_text", _confirm_text))
@@ -74,7 +78,7 @@ func _build() -> void:
 
 	Widgets.muted_text(
 		box,
-		"These change how the rules work for this hero. Ask your GM before enabling one.",
+		"Optional rules are set by the GM while you are at this table." if _table_locked else "These change how the rules work for this hero. Ask your GM before enabling one.",
 		_palette,
 		Widgets.FONT_CAPTION
 	)
@@ -117,7 +121,8 @@ func _rebuild_options() -> void:
 		_options_list.remove_child(child)
 		child.free()
 
-	_build_supplements(_options_list)
+	if not _table_settings:
+		_build_supplements(_options_list)
 	var rules_heading := Widgets.text(
 		_options_list, "Optional rules", _palette, Widgets.FONT_SECTION_TITLE, _palette.accent
 	)
@@ -154,6 +159,8 @@ func _effective_supplement_enabled(supplement_id: String) -> bool:
 
 
 func _rule_is_visible(rule: Dictionary) -> bool:
+	if _table_settings or _table_locked:
+		return true
 	var required_setting := String(rule.get("requires_setting", "")).strip_edges()
 	if not required_setting.is_empty():
 		if _rules == null or not _rules.is_setting_available(_character, required_setting):
@@ -213,7 +220,10 @@ func _build_rule(parent: Container, rule: Dictionary, enabled: bool) -> void:
 	# named a state it was not necessarily in and you had to read the switch to
 	# know which. It now says what is true.
 	var toggle := Widgets.toggle_row(block, _rule_state_label(enabled), enabled, _palette)
+	toggle.disabled = _table_locked
 	toggle.toggled.connect(func(pressed: bool):
+		if _table_locked:
+			return
 		var original := bool(_character.get("optional_rules", {}).get(rule_id, false))
 		if pressed == original:
 			_changed.erase(rule_id)

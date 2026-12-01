@@ -1,0 +1,175 @@
+class_name FxEffects
+extends RefCounted
+## Settled support effects. The recipient owns application and removal.
+## Names and mechanics follow data/rules/fx_core.json; never infer ally support
+## from the word 'target' (many such powers are attacks or self-only).
+const ALLY_POWERS := [
+	"Fortitude", "Knit wounds", "Cure", "Loa of healing", "Life endures", "Lifeblood",
+	"Blessing", "Encourage", "Confidence", "Battle spirits", "Blood debt", "Bloodlust",
+	"Conceal", "Gris-gris", "Heart of the Cosimir", "Reward of toil", "Talisman",
+	"Grace", "Peaceful shroud", "Bend space", "Tongue of the infinite stars",
+	"Energy Field", "Ghost dance", "Erzuli's fetish", "Legba rides",
+	"Rend the weave", "Swords into plowshares", "Demon ward",
+]
+const HEALING := ["Knit wounds", "Cure", "Loa of healing", "Life endures", "Lifeblood"]
+
+static func can_target_ally(name: String) -> bool:
+	return name in ALLY_POWERS
+
+static func target_limit(name: String, rank: int) -> int:
+	match name:
+		"Blessing", "Battle spirits", "Tongue of the infinite stars", "Swords into plowshares", "Demon ward": return 1000
+		"Encourage", "Confidence": return 1000 if rank >= 8 else 1
+		"Bend space": return 12 if rank >= 8 else (8 if rank >= 4 else 4)
+		"Ghost dance": return 250 if rank >= 12 else (50 if rank >= 4 else 1)
+		"Energy Field": return 1 + mini(3, int(rank / 3.0))
+		"Legba rides": return 1000 if rank >= 12 else 0
+	return 1
+
+static func healing_tracks(name: String, rank: int) -> Array:
+	match name:
+		"Cure": return ["stun", "wound", "mortal", "fatigue"]
+		"Loa of healing": return ["stun", "wound", "mortal"]
+		"Lifeblood": return ["stun", "wound", "mortal"] if rank >= 6 else ["stun", "wound"]
+		"Knit wounds", "Life endures": return ["wound", "mortal"] if rank >= 6 else ["wound"]
+	return []
+
+static func healing_amount(name: String, rank: int, degree: String, track: String) -> int:
+	var tier := ["ordinary", "good", "amazing"].find(degree.to_lower()) + 1
+	if tier == 0 or track not in healing_tracks(name, rank):
+		return 0
+	match name:
+		"Cure": return tier * int({"stun": 4, "wound": 2, "mortal": 1, "fatigue": 1}.get(track, 0))
+		"Loa of healing":
+			var amount := (1 if tier == 3 else 0) if track == "mortal" else tier * (2 if track == "stun" else 1)
+			return int(floor(amount * 1.5)) if rank >= 6 else amount
+		"Knit wounds", "Life endures", "Lifeblood":
+			if rank >= 6:
+				return maxi(0, tier - 1) if track == "mortal" else tier + 1
+			return tier if track == "wound" else 0
+	return 0
+
+static func apply(character: Dictionary, payload: Dictionary, rules: AlternityRules) -> bool:
+	var name := String(payload.get("skill_name", ""))
+	var degree := String(payload.get("degree", "")).to_lower()
+	if not can_target_ally(name) or degree not in ["ordinary", "good", "amazing"]:
+		return false
+	var rank := clampi(AlternityNum.as_int(payload.get("rank", 0)), 0, 12)
+	# Persist the cast identity with the character, so reconnect/replay cannot
+	# heal twice or refill a partially spent shield.
+	var id := String(payload.get("cast_id", ""))
+	var applied: Dictionary = character.get("applied_fx_casts", {})
+	if not id.is_empty() and applied.has(id):
+		return false
+	if name == "Fortitude":
+		# Recasting cannot refill an existing, non-stackable Fortitude shield.
+		if character.get("temporary_durability", {}).is_empty():
+			rules.fx.apply_fortitude(character, degree, rank)
+	elif name in HEALING:
+		var track := String(payload.get("track", "wound"))
+		var amount := healing_amount(name, rank, degree, track)
+		if name == "Lifeblood" and rank < 6:
+			amount = maxi(0, AlternityNum.as_int(payload.get("healing_roll", {}).get("total", 0)))
+		if track in healing_tracks(name, rank):
+			character["damage"][track] = maxi(0, AlternityNum.as_int(character["damage"].get(track, 0)) - amount)
+		if name == "Knit wounds":
+			character["damage"]["fatigue"] = AlternityNum.as_int(character["damage"].get("fatigue", 0)) + 1
+	else:
+		var effects: Dictionary = character.get("active_fx_effects", {})
+		effects[name] = payload.duplicate(true)
+		character["active_fx_effects"] = effects
+		if name == "Encourage" and rank >= 12 and character.get("temporary_durability", {}).is_empty():
+			character["temporary_durability"] = {"source": name, "degree": degree.capitalize(), "max_stun": 2, "stun": 0}
+	if not id.is_empty():
+		applied[id] = true
+		character["applied_fx_casts"] = applied
+	return true
+
+static func modifier(character: Dictionary, kind: String, skill: Dictionary = {}) -> int:
+	var total := 0
+	for name in character.get("active_fx_effects", {}):
+		var effect: Dictionary = character["active_fx_effects"][name]
+		var rank := AlternityNum.as_int(effect.get("rank", 0))
+		match name:
+			"Blessing":
+				if kind == "action": total -= 2 if rank >= 4 else 1
+				if kind == "resistance": total += 2 if rank >= 4 else 1
+			"Encourage":
+				if kind == "action": total -= 2 if rank >= 4 else 1
+			"Battle spirits":
+				if kind == "action": total -= 1
+				if kind == "skill" and String(skill.get("name", "")).to_lower() == "mental resolve":
+					total -= ["ordinary", "good", "amazing"].find(String(effect.get("degree", "")).to_lower()) + 1
+			"Confidence":
+				if kind == "skill" and (String(skill.get("name", "")).to_lower() == "mental resolve" or String(skill.get("broad_name", "")).to_lower() == "interaction"):
+					total -= 3 if rank >= 4 else 2
+			"Heart of the Cosimir":
+				if kind in ["skill", "action"]: total -= 3
+			"Bloodlust":
+				if kind == "STR": total += 1
+				if kind == "skill":
+					if String(skill.get("name", "")).to_lower() == "endurance": total -= 1
+					if String(skill.get("stat", "")) == "PER": total += 1
+			"Reward of toil":
+				if kind == "skill" and String(skill.get("broad_name", "")).to_lower() == "movement": total -= 1
+			"Gris-gris":
+				# The rank-4 benefit explicitly extends protection to all RMs.
+				if kind == "resistance" and rank >= 4: total += 2
+			"Ghost dance":
+				if kind == "physical_resistance": total += 3
+			"Erzuli's fetish":
+				if kind == "PER" and rank >= 12: total += 1
+				if kind == "skill" and String(skill.get("broad_name", "")).to_lower() == "interaction":
+					if rank >= 8 or String(skill.get("name", "")).to_lower() in ["charm", "seduce", "seduction"]: total -= 2
+	return total
+
+
+static func damage_penalty(character: Dictionary, penalty: int) -> int:
+	var effects: Dictionary = character.get("active_fx_effects", {})
+	if effects.has("Encourage"):
+		return AlternityNum.as_int(character.get("damage", {}).get("mortal", 0)) + AlternityNum.as_int(character.get("damage", {}).get("fatigue", 0))
+	return penalty
+
+static func weapon_grade(character: Dictionary, grade: String) -> String:
+	var effect: Dictionary = character.get("active_fx_effects", {}).get("Energy Field", {})
+	if effect.is_empty() or grade not in ["O", "G", "A"]:
+		return grade
+	var self_cast := String(effect.get("source_player_id", "")) == String(effect.get("target_player_id", ""))
+	var reduction := 2 if self_cast and AlternityNum.as_int(effect.get("rank", 0)) >= 12 else 1
+	var index := ["O", "G", "A"].find(grade) - reduction
+	return "none" if index < 0 else String(["O", "G", "A"][index])
+
+
+## Healing dice notation when a spell requires a separate healing roll, or "".
+static func healing_roll_notation(skill_name: String, rank: int, track: String) -> String:
+	if skill_name == "Lifeblood" and rank < 6:
+		return "d6+1" if track == "stun" else "d4+1"
+	return ""
+
+
+## Self-damage suffered by the caster on a successful cast, or {} if none.
+static func caster_self_damage(skill_name: String, target_count: int) -> Dictionary:
+	match skill_name:
+		"Bloodlust":
+			return {"track": "wound", "points": 1}
+		"Lifeblood":
+			return {"track": "stun", "points": 1}
+		"Battle spirits":
+			return {"track": "stun", "points": maxi(0, target_count)}
+	return {}
+
+
+static func apply_caster_self_damage(character: Dictionary, skill_name: String, target_count: int) -> void:
+	var cost := caster_self_damage(skill_name, target_count)
+	if cost.is_empty():
+		return
+	var track := String(cost.get("track", ""))
+	var points := AlternityNum.as_int(cost.get("points", 0))
+	if points > 0 and typeof(character.get("damage")) == TYPE_DICTIONARY:
+		character["damage"][track] = AlternityNum.as_int(character["damage"].get(track, 0)) + points
+
+static func end_scene(character: Dictionary) -> void:
+	var effects: Dictionary = character.get("active_fx_effects", {})
+	for name in ["Blessing", "Encourage", "Confidence", "Talisman"]:
+		effects.erase(name)
+	character["active_fx_effects"] = effects

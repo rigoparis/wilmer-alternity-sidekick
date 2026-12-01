@@ -40,7 +40,12 @@ var _rolling: bool = false
 var _hand_3d: Vector3 = Vector3(0.0, 3.2, 1.8)
 var _target_3d: Vector3 = Vector3(0.0, 0.5, 0.0)
 var _throw_strength: float = 0.4
+static var _cached_impact_stream: AudioStreamWAV
+
 var _camera: Camera3D
+var _margin: MarginContainer
+var _dice_readout: Label
+var _dice_readout_sit: String = ""
 var _frame: Control
 var _instructions: Label
 var _explanation: Control
@@ -93,6 +98,22 @@ func is_dismissible() -> bool:
 	return false
 
 
+func _ready() -> void:
+	_apply_responsive_size()
+
+
+func _apply_responsive_size() -> void:
+	var is_wide := _is_wide()
+	if _margin != null:
+		for side in ["left", "right", "top", "bottom"]:
+			_margin.add_theme_constant_override("margin_" + side, Widgets.page_margin(is_wide))
+	if _frame != null:
+		_frame.custom_minimum_size = Vector2(0, 350 if is_wide else 340)
+	if _dice_readout != null and not _dice_readout_sit.is_empty():
+		_dice_readout.text = ("Control Die: 1d20   +   Situation Die: %s" % _dice_readout_sit) if is_wide else ("1d20 (Control)  +  %s (Situation)" % _dice_readout_sit)
+		_dice_readout.add_theme_font_size_override("font_size", Widgets.FONT_SUBHEADING if is_wide else Widgets.FONT_DETAIL)
+
+
 func _is_wide() -> bool:
 	if not is_inside_tree():
 		return false
@@ -114,6 +135,7 @@ func _build() -> void:
 	for side in ["left", "right", "top", "bottom"]:
 		margin.add_theme_constant_override("margin_" + side, Widgets.page_margin(is_wide))
 	panel.add_child(margin)
+	_margin = margin
 
 	var outer := VBoxContainer.new()
 	outer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -318,6 +340,8 @@ func _build_modifiers_card(parent: Container, is_wide: bool) -> Control:
 	dice_readout.add_theme_color_override("font_color", _palette.accent)
 	dice_readout.add_theme_font_size_override("font_size", Widgets.FONT_SUBHEADING if is_wide else Widgets.FONT_DETAIL)
 	f_box.add_child(dice_readout)
+	_dice_readout = dice_readout
+	_dice_readout_sit = sit_die
 
 	# Rules Primer Note
 	var primer := Label.new()
@@ -492,22 +516,24 @@ func _focus_result() -> void:
 
 
 func _build_impact_audio() -> void:
-	# A small procedural wooden clack, independent of the simulation RNG.
-	var samples := PackedByteArray()
-	var sound_rng := RandomNumberGenerator.new()
-	sound_rng.seed = 17
-	for i in 2205:
-		var t := float(i) / 22050.0
-		var sample := (sound_rng.randf_range(-1.0, 1.0) * 0.6 + sin(t * TAU * 950.0) * 0.4) * exp(-t * 85.0)
-		var value := int(sample * 20000.0)
-		samples.append(value & 255)
-		samples.append((value >> 8) & 255)
-	var stream := AudioStreamWAV.new()
-	stream.format = AudioStreamWAV.FORMAT_16_BITS
-	stream.mix_rate = 22050
-	stream.data = samples
+	if _cached_impact_stream == null:
+		# A small procedural wooden clack, independent of the simulation RNG.
+		var samples := PackedByteArray()
+		var sound_rng := RandomNumberGenerator.new()
+		sound_rng.seed = 17
+		for i in 2205:
+			var t := float(i) / 22050.0
+			var sample := (sound_rng.randf_range(-1.0, 1.0) * 0.6 + sin(t * TAU * 950.0) * 0.4) * exp(-t * 85.0)
+			var value := int(sample * 20000.0)
+			samples.append(value & 255)
+			samples.append((value >> 8) & 255)
+		var stream := AudioStreamWAV.new()
+		stream.format = AudioStreamWAV.FORMAT_16_BITS
+		stream.mix_rate = 22050
+		stream.data = samples
+		_cached_impact_stream = stream
 	_impact_player = AudioStreamPlayer.new()
-	_impact_player.stream = stream
+	_impact_player.stream = _cached_impact_stream
 	_impact_player.max_polyphony = 4
 	add_child(_impact_player)
 
@@ -786,8 +812,10 @@ func _show_check_outcome(control_face: int, situation: RollResult, graded: Dicti
 	elif is_auto_succ:
 		notes.append("Natural 1 on Control Die succeeds automatically!")
 
-	if situation.rerolls > 0:
-		notes.append("Cocked die detected: throw voided and re-thrown %d time%s." % [situation.rerolls, "" if situation.rerolls == 1 else "s"])
+	var control_rerolls := AlternityNum.as_int(graded.get("control", {}).get("rerolls", 0))
+	var rerolls := maxi(control_rerolls, situation.rerolls)
+	if rerolls > 0:
+		notes.append("Cocked die detected: throw voided and re-thrown %d time%s." % [rerolls, "" if rerolls == 1 else "s"])
 
 	_context_note.text = "\n".join(notes)
 
@@ -924,9 +952,11 @@ class _AimOverlay extends Control:
 
 class _ResultLabels extends Control:
 	var _host: Node
+	var _box_style: StyleBoxFlat
 
 	func _init(host: Node) -> void:
 		_host = host
+		_box_style = Widgets.flat_style(_host._palette.surface, _host._palette.border, 4)
 		set_process(false)
 
 	func _process(_delta: float) -> void:
@@ -939,14 +969,15 @@ class _ResultLabels extends Control:
 			return
 		var positions: Array[Vector3] = _host._tray.die_positions()
 		var faces: Array = _host._tray.read_now()
+		var count := mini(positions.size(), faces.size())
 		var font := get_theme_default_font()
 		var projected: Array[Vector2] = []
 		var occupied: Array[Rect2] = []
-		for point in positions:
-			var screen: Vector2 = _host._camera.unproject_position(point)
+		for i in count:
+			var screen: Vector2 = _host._camera.unproject_position(positions[i])
 			projected.append(screen)
 			occupied.append(Rect2(screen - Vector2(25, 25), Vector2(50, 50)))
-		for i in positions.size():
+		for i in count:
 			var label := str(faces[i]["number"])
 			if _host._check != null:
 				label = ("Control " if i == 0 else "Situation ") + label
@@ -966,5 +997,5 @@ class _ResultLabels extends Control:
 					break
 			occupied.append(rect)
 			draw_line(projected[i], rect.get_center(), _host._palette.muted, 1, true)
-			draw_style_box(Widgets.flat_style(_host._palette.surface, _host._palette.border, 4), rect)
+			draw_style_box(_box_style, rect)
 			draw_string(font, rect.position + Vector2(5, 17), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, _host._palette.text)

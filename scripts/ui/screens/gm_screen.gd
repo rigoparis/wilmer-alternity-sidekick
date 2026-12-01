@@ -1913,7 +1913,10 @@ func _render_feed() -> void:
 		row.add_theme_font_size_override("font_size", Widgets.FONT_DETAIL)
 		_feed_list.add_child(row)
 		if String(event.get("kind", "")) in [CampaignSession.EVENT_ROLL, CampaignSession.EVENT_ATTACK, CampaignSession.EVENT_CHECK]:
-			_feed_list.add_child(_small_button("Open breakdown", _open_roll_detail.bind(event)))
+			var details := _small_button("Dice", _open_roll_detail.bind(event))
+			details.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+			details.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			_feed_list.add_child(details)
 
 
 ## One line of log, readable without knowing the payload shape.
@@ -1973,6 +1976,14 @@ func _describe_event(event: Dictionary) -> String:
 			return "%s  %s joined" % [stamp, who]
 		CampaignSession.EVENT_NOTE:
 			return "%s  note: %s" % [stamp, String(payload.get("text", ""))]
+		CampaignSession.EVENT_BUFF:
+			var target_name := _player_name(String(payload.get("target_player_id", "")))
+			var explicit_target := String(payload.get("target_name", "")).strip_edges()
+			if not explicit_target.is_empty():
+				target_name = explicit_target
+			var skill := String(payload.get("skill_name", "a spell"))
+			var degree := String(payload.get("degree", ""))
+			return "%s  %s cast %s on %s (%s)!" % [stamp, who, skill, target_name, degree]
 	return "%s  %s: %s" % [stamp, kind, who]
 
 
@@ -2239,7 +2250,7 @@ func _on_set_ap_pressed(player_id: String) -> void:
 func _broadcast_recent() -> void:
 	if not _hosting or _transport == null or _session.events.is_empty():
 		return
-	_transport._deliver(_session.events[_session.events.size() - 1])
+	_transport.deliver_event(_session.events[_session.events.size() - 1])
 
 
 # --- Chat ------------------------------------------------------------------
@@ -2299,6 +2310,17 @@ func _on_settings_pressed() -> void:
 		return
 
 	match String(answer.get("action", "")):
+		"optional_rules":
+			var edits = await _router.push(preload("res://scenes/ui/routes/optional_rules_route.tscn"), {
+				"palette": _palette, "rules": _rules, "table_settings": true,
+				"character": {"optional_rules": _session.get_campaign_optional_rules()}})
+			if not is_instance_valid(self) or not edits is Dictionary:
+				return
+			for rule_id in edits.get("rules", {}):
+				_session.set_campaign_optional_rule(String(rule_id), bool(edits["rules"][rule_id]))
+			_store.save(_session)
+			if _transport != null:
+				_transport.send_roster()
 		"toggle_hosting":
 			_toggle_hosting()
 		"remove_seat":
@@ -2436,6 +2458,14 @@ func _on_player_disconnected(_player_id: String) -> void:
 ## campaign that must not wait for an explicit save.
 func _on_networked_event(event: Dictionary) -> void:
 	var saved_state := false
+	if String(event.get("kind", "")) == CampaignSession.EVENT_BUFF:
+		var effect: Dictionary = event.get("payload", {})
+		var target := String(effect.get("target_player_id", ""))
+		if _session.npcs.has(target):
+			var target_doc := CharacterDoc.from_dict(_rules, _session.npcs[target])
+			saved_state = target_doc.apply(CharacterDoc.ALL, func(character): return FxEffects.apply(character, effect, _rules))
+			_session.npcs[target] = target_doc.to_dict()
+			_render_roster()
 	if String(event.get("kind", "")) == CampaignSession.EVENT_ROLL:
 		var payload = event.get("payload", {})
 		if typeof(payload) == TYPE_DICTIONARY:

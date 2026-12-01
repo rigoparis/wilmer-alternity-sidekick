@@ -64,12 +64,16 @@ func roll_group(terms: Array, label: String = "") -> Array:
 			results.append(_empty_result(term, label))
 		return results
 
-	if not _tray.throw(sides_list):
+	if _tray.is_rolling() or not _tray.throw(sides_list):
 		for term in terms:
 			results.append(_empty_result(term, label))
 		return results
 
 	var outcome: Array = await _tray.settled
+	if not is_instance_valid(_tray):
+		for term in terms:
+			results.append(_empty_result(term, label))
+		return results
 	var faces: Array = outcome[0]
 	var rerolls: int = AlternityNum.as_int(outcome[1])
 

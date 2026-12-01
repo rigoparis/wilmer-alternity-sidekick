@@ -39,8 +39,9 @@ static func of_doc(doc: CharacterDoc) -> Dictionary:
 		"level": AlternityNum.as_int(summary.get("achievement_level", 1), 1),
 		# The whole character. Everything the GM's roster shows is derived from
 		# this through the rules engine rather than shipped beside it, so the two
-		# devices cannot disagree about a number.
-		"character": doc.raw().duplicate(true),
+		# devices cannot disagree about a number. Use to_dict() so transient
+		# memo keys like equipment._custom_items_by_id are stripped.
+		"character": doc.to_dict(),
 		"source_file": doc.source_file,
 		"taken_at": int(Time.get_unix_time_from_system()),
 	}
@@ -105,5 +106,7 @@ static func freshness(snapshot: Dictionary) -> String:
 	if age < 60:
 		return "just now"
 	if age < 3600:
-		return "%d minutes ago" % int(age / 60.0)
-	return "%d hours ago" % int(age / 3600.0)
+		var minutes := int(age / 60.0)
+		return "1 minute ago" if minutes == 1 else "%d minutes ago" % minutes
+	var hours := int(age / 3600.0)
+	return "1 hour ago" if hours == 1 else "%d hours ago" % hours

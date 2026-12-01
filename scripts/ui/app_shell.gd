@@ -30,7 +30,7 @@ const CONFIRM_ROUTE := preload("res://scenes/ui/routes/confirm_route.tscn")
 ## IGNORE filters as well as the STOP defaults used by interactive controls.
 const TOUCH_SCROLL_FILTER_META := &"_touch_scroll_original_mouse_filter"
 
-var rules
+var rules: AlternityRules
 var store: CharacterStore
 var campaigns: CampaignStore
 var identity: PlayerIdentity
@@ -76,6 +76,7 @@ var _touch_pass_enabled: bool = false
 
 
 func _ready() -> void:
+	set_process(false)
 	_touch_pass_enabled = OS.has_feature("mobile")
 	# Most UI is assembled procedurally, including route rows that appear after a
 	# search. Watching additions keeps those new controls scroll-friendly too.
@@ -144,6 +145,9 @@ func _exit_tree() -> void:
 	var callback := Callable(self, "_on_tree_node_added")
 	if get_tree() != null and get_tree().node_added.is_connected(callback):
 		get_tree().node_added.disconnect(callback)
+	var service := get_node_or_null("/root/ThemeService")
+	if service != null and service.palette_changed.is_connected(_on_palette_changed):
+		service.palette_changed.disconnect(_on_palette_changed)
 
 
 ## Let a ScrollContainer claim a finger drag that began over one of its child
@@ -204,20 +208,24 @@ func _connect_theme() -> void:
 	var service := get_node_or_null("/root/ThemeService")
 	if service == null:
 		return
-	service.palette_changed.connect(func(palette: ThemePalette):
-		_palette = palette
-		# CheckRunner is deliberately longer-lived than any one screen or route.
-		# Refresh its palette too, or the difficulty dialog and dice tray keep the
-		# colours that were active when the app started.
-		if checks != null:
-			checks.use_palette(palette)
-		# The backdrop is built once and outlives the rebuild below, so it has to
-		# be recoloured by hand or the app keeps the old theme's ground.
-		if _background != null and is_instance_valid(_background):
-			_background.color = palette.background
-		# Colours are baked into styleboxes at build time, so a theme change
-		# means rebuilding the visible screen.
-		_rebuild_active_screen())
+	if not service.palette_changed.is_connected(_on_palette_changed):
+		service.palette_changed.connect(_on_palette_changed)
+
+
+func _on_palette_changed(palette: ThemePalette) -> void:
+	_palette = palette
+	# CheckRunner is deliberately longer-lived than any one screen or route.
+	# Refresh its palette too, or the difficulty dialog and dice tray keep the
+	# colours that were active when the app started.
+	if checks != null:
+		checks.use_palette(palette)
+	# The backdrop is built once and outlives the rebuild below, so it has to
+	# be recoloured by hand or the app keeps the old theme's ground.
+	if _background != null and is_instance_valid(_background):
+		_background.color = palette.background
+	# Colours are baked into styleboxes at build time, so a theme change
+	# means rebuilding the visible screen.
+	_rebuild_active_screen()
 
 
 func _compute_is_wide() -> bool:
@@ -562,16 +570,16 @@ func _unhandled_input(event: InputEvent) -> void:
 	if router != null and router.handle_back_request():
 		get_viewport().set_input_as_handled()
 		return
+	if table != null:
+		_confirm_leave_table()
+		get_viewport().set_input_as_handled()
+		return
 	if _sheet != null and is_instance_valid(_sheet):
 		_on_sheet_closed()
 		get_viewport().set_input_as_handled()
 		return
 	if _gm != null and is_instance_valid(_gm):
 		_on_gm_closed()
-		get_viewport().set_input_as_handled()
-		return
-	if table != null:
-		_leave_table()
 		get_viewport().set_input_as_handled()
 		return
 	if _table_join != null and is_instance_valid(_table_join):

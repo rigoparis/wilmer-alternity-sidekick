@@ -218,6 +218,64 @@ func spend_energy(character: Dictionary, points: int) -> int:
 	return spent
 
 
+const PERMANENT_STAT_SKILL_MAP := {
+	"STR": "Super Strength",
+	"DEX": "Super Dexterity",
+	"CON": "Super Constitution",
+	"INT": "Super Intelligence",
+	"WIL": "Super Will",
+	"PER": "Super Personality",
+}
+
+
+func can_substitute_fatigue(character: Dictionary, skill_name: String) -> bool:
+	var skill := get_specialty_skill(skill_name)
+	return is_fx_skill_selected(character, "Necromancy") or String(skill.get("broad_skill", "")) == "Necromancy"
+
+
+## Read-only check for whether a character can pay an activation without mutating state.
+func can_pay_activation(character: Dictionary, skill_name: String, extra_points: int = 0) -> Dictionary:
+	var skill := get_specialty_skill(skill_name)
+	if skill.is_empty() or is_fx_skill_permanent(character, skill_name):
+		return {"ok": true, "energy": 0, "fatigue": 0}
+	var score := fx_skill_score(character, skill_name)
+	if not bool(score.get("usable", false)):
+		return {"ok": false, "reason": score.get("reason", "Power unavailable")}
+	var cost := AlternityNum.as_int(fx_activation_cost(character, skill_name).get("total", 0)) + maxi(0, extra_points)
+	var available := AlternityNum.as_int(fx_energy(character).get("available", 0))
+	var fatigue := maxi(0, cost - available) * 2
+	if fatigue > 0:
+		var necromancer := can_substitute_fatigue(character, skill_name)
+		var current := AlternityNum.as_int(character.get("damage", {}).get("fatigue", 0))
+		var maximum := AlternityNum.as_int(_get_parent().durability(character).get("fatigue", 0))
+		if not necromancer or current + fatigue > maximum:
+			return {"ok": false, "reason": "Not enough FX energy or fatigue capacity."}
+	return {"ok": true, "energy": mini(cost, available), "fatigue": fatigue}
+
+
+## Charge one completed activation, including failures. Cancelled rolls never call this.
+func pay_activation(character: Dictionary, skill_name: String, extra_points: int = 0) -> Dictionary:
+	var check := can_pay_activation(character, skill_name, extra_points)
+	if not bool(check.get("ok", false)):
+		return check
+	var energy_cost := AlternityNum.as_int(check.get("energy", 0))
+	var fatigue := AlternityNum.as_int(check.get("fatigue", 0))
+	var spent := spend_energy(character, energy_cost)
+	if fatigue > 0:
+		character["damage"]["fatigue"] = AlternityNum.as_int(character["damage"].get("fatigue", 0)) + fatigue
+	return {"ok": true, "energy": spent, "fatigue": fatigue}
+
+
+## Refund an activation payment when a roll is cancelled before settling.
+func refund_activation(character: Dictionary, payment: Dictionary) -> void:
+	if payment.is_empty():
+		return
+	restore_energy(character, AlternityNum.as_int(payment.get("energy", 0)))
+	var fatigue := AlternityNum.as_int(payment.get("fatigue", 0))
+	if fatigue > 0 and typeof(character.get("damage")) == TYPE_DICTIONARY:
+		character["damage"]["fatigue"] = maxi(0, AlternityNum.as_int(character["damage"].get("fatigue", 0)) - fatigue)
+
+
 func restore_energy(character: Dictionary, points: int) -> int:
 	if points <= 0:
 		return 0
@@ -251,15 +309,7 @@ func permanent_fx_energy_drain(character: Dictionary) -> int:
 	return total_drain
 
 func permanent_fx_stat_bonus(character: Dictionary, ability: String) -> int:
-	var map := {
-		"STR": "Super Strength",
-		"DEX": "Super Dexterity",
-		"CON": "Super Constitution",
-		"INT": "Super Intelligence",
-		"WIL": "Super Will",
-		"PER": "Super Personality"
-	}
-	var skill_name = map.get(ability.to_upper(), "")
+	var skill_name: String = PERMANENT_STAT_SKILL_MAP.get(ability.to_upper(), "")
 	if skill_name.is_empty():
 		return 0
 	
@@ -671,6 +721,7 @@ func fx_skill_score(character: Dictionary, skill_name: String) -> Dictionary:
 	var good := int(floor(ordinary / 2.0))
 	var amazing := int(floor(good / 2.0))
 	var step := 1 if (is_broad or via_broad) else 0
+	step += FxEffects.modifier(character, "skill", specialty)
 	var dazed: int = _get_parent().dazed_penalty(character)
 	step += dazed
 

@@ -244,27 +244,24 @@ func load_doc(file_name: String):
 func save(doc: CharacterDoc) -> Dictionary:
 	var file_name := file_name_for(doc)
 	var path := _dir + file_name
-
 	var previous := doc.source_file
-	if not previous.is_empty() and previous != file_name:
-		var previous_path := _dir + previous
-		if FileAccess.file_exists(previous_path):
-			DirAccess.remove_absolute(previous_path)
 
-	# Order matters: summary() settles the character (it writes
-	# achievement_points_available back onto it) before to_dict() snapshots it.
-	var summary := doc.summary()
-	var payload := doc.to_dict()
-	payload["summary"] = summary
-
+	# Write the new file before removing the old one on rename so a failed write
+	# cannot destroy the previous save.
+	var text := export_json(doc)
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		var reason := "Cannot open %s for writing (error %d)" % [path, FileAccess.get_open_error()]
 		save_failed.emit(file_name, reason)
 		return {"ok": false, "file_name": file_name, "path": "", "reason": reason}
 
-	file.store_string(JSON.stringify(payload, "\t"))
+	file.store_string(text)
 	file.close()
+
+	if not previous.is_empty() and previous != file_name:
+		var previous_path := _dir + previous
+		if FileAccess.file_exists(previous_path):
+			DirAccess.remove_absolute(previous_path)
 
 	doc.source_file = file_name
 	doc.mark_saved()
@@ -305,10 +302,7 @@ func export_json(doc: CharacterDoc) -> String:
 ## engine error on malformed input, and a person pasting the wrong thing into
 ## the import box is an ordinary outcome to report in the UI, not a fault to log.
 func import_json(text: String):
-	var json := JSON.new()
-	if json.parse(text) != OK:
-		return null
-	var data = json.get_data()
+	var data = JsonUtil.parse(text)
 	if typeof(data) != TYPE_DICTIONARY:
 		return null
 	data.erase("summary")
@@ -363,7 +357,4 @@ static func safe_filename(name: String) -> String:
 
 
 func _read_json(path: String) -> Variant:
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		return null
-	return JSON.parse_string(file.get_as_text())
+	return JsonUtil.read_file(path)

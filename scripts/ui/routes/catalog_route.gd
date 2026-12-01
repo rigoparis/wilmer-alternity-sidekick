@@ -27,6 +27,7 @@ var _entries: Array = []
 var _budget_fn: Callable = Callable()
 
 var _selected: Dictionary = {}
+var _single_select := false
 var _query: String = ""
 
 var _budget_label: Label
@@ -44,6 +45,7 @@ func configure(props: Dictionary) -> void:
 	_palette = props.get("palette", ThemePalette.new())
 	_heading = String(props.get("title", _heading))
 	_entries = props.get("entries", [])
+	_single_select = bool(props.get("single_select", false))
 	if props.has("budget_fn") and props["budget_fn"] is Callable:
 		_budget_fn = props["budget_fn"]
 	_build()
@@ -235,6 +237,9 @@ func _build_row(entry: Dictionary) -> void:
 	toggle.text = "Selected" if _selected.has(id) else "Select"
 	toggle.custom_minimum_size = Vector2(0, 40)
 	toggle.toggled.connect(func(pressed: bool):
+		if _single_select and pressed:
+			close([id])
+			return
 		if pressed:
 			_selected[id] = true
 		else:

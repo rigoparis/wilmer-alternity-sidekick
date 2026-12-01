@@ -181,8 +181,6 @@ func save(session: CampaignSession) -> Dictionary:
 	file.store_string(JSON.stringify(payload, "\t"))
 	file.close()
 
-	flush_events(session)
-
 	var global_path := ProjectSettings.globalize_path(path)
 	saved.emit(session.campaign_id, global_path)
 	return {"ok": true, "campaign_id": session.campaign_id, "path": global_path, "reason": ""}
@@ -292,8 +290,19 @@ func compact(campaign_id: String, keep: int) -> int:
 		file.store_line(JSON.stringify(event))
 	file.close()
 
-	_flushed_seq[campaign_id] = _highest_seq(kept)
+	# Preserve the high-water mark even if keep == 0 so a subsequent flush
+	# never re-appends events that were intentionally compacted away.
+	var prev_flushed := AlternityNum.as_int(_flushed_seq.get(campaign_id, 0))
+	_flushed_seq[campaign_id] = maxi(prev_flushed, maxi(_highest_seq(all), _highest_seq(kept)))
 	_stored_count[campaign_id] = kept.size()
+	var header = _read_json(_header_path(campaign_id))
+	if typeof(header) == TYPE_DICTIONARY:
+		header["event_count"] = kept.size()
+		header["last_seq"] = maxi(AlternityNum.as_int(header.get("last_seq", 0)), _flushed_seq[campaign_id])
+		var header_file := FileAccess.open(_header_path(campaign_id), FileAccess.WRITE)
+		if header_file != null:
+			header_file.store_string(JSON.stringify(header, "\t"))
+			header_file.close()
 	return dropped
 
 
@@ -364,7 +373,4 @@ func _read_json(path: String) -> Variant:
 ## error on malformed input, and a log line half-written when a device lost
 ## power is an ordinary outcome to skip, not a fault to log on every load.
 func _parse(text: String) -> Variant:
-	var json := JSON.new()
-	if json.parse(text) != OK:
-		return null
-	return json.get_data()
+	return JsonUtil.parse(text)

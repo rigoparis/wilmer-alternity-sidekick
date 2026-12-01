@@ -84,12 +84,20 @@ func _build_identity(container: Container) -> void:
 	if not String(doc.raw().get("portrait", "")).is_empty():
 		var remove := Button.new()
 		remove.text = "Remove portrait"
-		remove.pressed.connect(func(): doc.apply([CharacterDoc.META], func(c): c.erase("portrait")))
+		remove.pressed.connect(func():
+			doc.apply([CharacterDoc.META], func(c): c.erase("portrait"))
+			save_requested.emit())
 		box.add_child(remove)
 
-	_text_field(box, "Hero name", doc.get_hero_name(), func(value: String): doc.set_hero_name(value))
-	_text_field(box, "Player", doc.get_player_name(), func(value: String): doc.set_player_name(value))
-	_text_field(box, "Career", doc.get_career(), func(value: String): doc.set_career(value))
+	_text_field(box, "Hero name", doc.get_hero_name(), func(value: String):
+		doc.set_hero_name(value)
+		save_requested.emit())
+	_text_field(box, "Player", doc.get_player_name(), func(value: String):
+		doc.set_player_name(value)
+		save_requested.emit())
+	_text_field(box, "Career", doc.get_career(), func(value: String):
+		doc.set_career(value)
+		save_requested.emit())
 
 	if rules.is_dark_matter(doc.raw()):
 		_build_career_packages(box)
@@ -118,7 +126,8 @@ func _choose_portrait() -> void:
 			notice.canceled.connect(notice.queue_free)
 			notice.popup_centered()
 			return
-		ctx.doc.apply([CharacterDoc.META], func(c): c["portrait"] = result["portrait"]))
+		ctx.doc.apply([CharacterDoc.META], func(c): c["portrait"] = result["portrait"])
+		save_requested.emit())
 	dialog.popup_centered_ratio(0.8)
 
 
@@ -416,13 +425,17 @@ func _build_origin(container: Container) -> void:
 	var species_entries: Array = rules.available_species(doc.raw())
 	_id_picker(
 		box, "Species", species_entries, doc.get_species_id(),
-		func(id: int): doc.set_species_id(id)
+		func(id: int):
+			doc.set_species_id(id)
+			save_requested.emit()
 	)
 
 	var professions: Array = rules.available_professions(doc.raw())
 	_id_picker(
 		box, "Profession", professions, doc.get_profession_id(),
-		func(id: int): doc.set_profession_id(id)
+		func(id: int):
+			doc.set_profession_id(id)
+			save_requested.emit()
 	)
 
 	_build_species_detail(box)
@@ -773,7 +786,7 @@ func _mindwalker_row(parent: Container) -> void:
 	var broads: Array = []
 	for skill in rules.skills:
 		if typeof(skill) == TYPE_DICTIONARY and String(skill.get("type", "")) == "broad":
-			if AlternityNum.as_int(skill.get("id", 0)) >= 900:
+			if rules.is_psionic_skill(skill) and rules.is_entry_available(doc.raw(), skill):
 				broads.append(skill)
 	if broads.is_empty():
 		return

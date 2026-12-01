@@ -265,24 +265,33 @@ func can_act_in(id: String, phase_id: String) -> bool:
 	return true
 
 
-## Record an action completed in the active phase, deducting 1 slot from budget.
-## Idempotent: repeated calls for an already completed action do not deduct again.
-func act(id: String, phase_id: String = "") -> bool:
+func _active_entry_for_phase(id: String, phase_id: String) -> Dictionary:
 	if state != STATE_ACTIVE:
-		return false
+		return {}
 	var target_phase := phase_id if not phase_id.is_empty() else phase()
 	if target_phase != phase():
-		return false
+		return {}
 	var entry := combatant(id)
 	if entry.is_empty() or bool(entry.get("out", false)):
-		return false
+		return {}
 	var deg := String(entry.get("degree", ""))
 	if deg.is_empty():
-		return false
+		return {}
 	var earned := PHASES.find(_phase_for_degree(deg))
 	var wanted := PHASES.find(target_phase)
 	if earned == -1 or wanted < earned:
+		return {}
+	return {"entry": entry, "phase": target_phase}
+
+
+## Record an action completed in the active phase, deducting 1 slot from budget.
+## Idempotent: repeated calls for an already completed action do not deduct again.
+func act(id: String, phase_id: String = "") -> bool:
+	var ctx := _active_entry_for_phase(id, phase_id)
+	if ctx.is_empty():
 		return false
+	var entry: Dictionary = ctx["entry"]
+	var target_phase: String = ctx["phase"]
 	var phase_actions: Dictionary = entry.get("phase_actions", {})
 	var current_status := String(phase_actions.get(target_phase, ""))
 	if current_status == STATUS_COMPLETED:
@@ -301,21 +310,11 @@ func act(id: String, phase_id: String = "") -> bool:
 ## Postpone an action to a later phase without spending an action slot.
 ## Idempotent: repeated calls return true without deducting.
 func postpone(id: String, phase_id: String = "") -> bool:
-	if state != STATE_ACTIVE:
+	var ctx := _active_entry_for_phase(id, phase_id)
+	if ctx.is_empty():
 		return false
-	var target_phase := phase_id if not phase_id.is_empty() else phase()
-	if target_phase != phase():
-		return false
-	var entry := combatant(id)
-	if entry.is_empty() or bool(entry.get("out", false)):
-		return false
-	var deg := String(entry.get("degree", ""))
-	if deg.is_empty():
-		return false
-	var earned := PHASES.find(_phase_for_degree(deg))
-	var wanted := PHASES.find(target_phase)
-	if earned == -1 or wanted < earned:
-		return false
+	var entry: Dictionary = ctx["entry"]
+	var target_phase: String = ctx["phase"]
 	var phase_actions: Dictionary = entry.get("phase_actions", {})
 	var current_status := String(phase_actions.get(target_phase, ""))
 	if current_status == STATUS_POSTPONED:
@@ -553,17 +552,17 @@ func _before_in_phase(a: Dictionary, b: Dictionary, phase_id: String) -> bool:
 	var public_a: Dictionary = a.get("phase_order", {})
 	var public_b: Dictionary = b.get("phase_order", {})
 	if public_a.has(phase_id) and public_b.has(phase_id):
-		return int(public_a[phase_id]) < int(public_b[phase_id])
+		return AlternityNum.as_int(public_a[phase_id]) < AlternityNum.as_int(public_b[phase_id])
 	if tied(a, b):
 		var ties_a: Dictionary = a.get("tie_order", {})
 		var ties_b: Dictionary = b.get("tie_order", {})
-		return int(ties_a.get(phase_id, 0)) < int(ties_b.get(phase_id, 0))
+		return AlternityNum.as_int(ties_a.get(phase_id, 0)) < AlternityNum.as_int(ties_b.get(phase_id, 0))
 	return _before(a, b)
 
 
 func tied(a: Dictionary, b: Dictionary) -> bool:
 	return not a.is_empty() and not b.is_empty() and a.has("check_score") and b.has("check_score") \
-		and int(a["check_score"]) == int(b["check_score"]) \
+		and AlternityNum.as_int(a["check_score"]) == AlternityNum.as_int(b["check_score"]) \
 		and bool(a.get("critical", false)) == bool(b.get("critical", false))
 
 
@@ -594,7 +593,7 @@ func resolve_tie_before(id: String, other_id: String) -> bool:
 ## failure can act in.
 func _before(a: Dictionary, b: Dictionary) -> bool:
 	if a.has("initiative_order") and b.has("initiative_order"):
-		return int(a["initiative_order"]) < int(b["initiative_order"])
+		return AlternityNum.as_int(a["initiative_order"]) < AlternityNum.as_int(b["initiative_order"])
 	var a_critical := bool(a.get("critical", false))
 	var b_critical := bool(b.get("critical", false))
 	if a_critical != b_critical:
@@ -673,7 +672,6 @@ func advance_phase() -> String:
 		return ""
 	var curr_phase := phase()
 	for entry in acting_now():
-		var id := String(entry.get("id", ""))
 		var phase_actions: Dictionary = entry.get("phase_actions", {})
 		if not phase_actions.has(curr_phase):
 			phase_actions[curr_phase] = STATUS_POSTPONED
@@ -737,16 +735,26 @@ func to_public_dict() -> Dictionary:
 	var data := to_dict()
 	var ordered: Array = combatants.duplicate(true)
 	ordered.sort_custom(_before)
+	var initiative_rank: Dictionary = {}
+	for index in ordered.size():
+		initiative_rank[String(ordered[index]["id"])] = index
+	var phase_ranks: Dictionary = {}
+	for phase_id in PHASES:
+		var rank_by_id: Dictionary = {}
+		var phase_entries := acting_in(phase_id)
+		for index in phase_entries.size():
+			rank_by_id[String(phase_entries[index]["id"])] = index
+		phase_ranks[phase_id] = rank_by_id
 	for entry in data["combatants"]:
-		entry["phase_order"] = {}
+		var cid := String(entry["id"])
+		var p_order: Dictionary = {}
 		for phase_id in PHASES:
-			var phase_entries := acting_in(phase_id)
-			for index in phase_entries.size():
-				if phase_entries[index]["id"] == entry["id"]:
-					entry["phase_order"][phase_id] = index
-		for index in ordered.size():
-			if ordered[index]["id"] == entry["id"]:
-				entry["initiative_order"] = index
+			var rank_by_id: Dictionary = phase_ranks[phase_id]
+			if rank_by_id.has(cid):
+				p_order[phase_id] = rank_by_id[cid]
+		entry["phase_order"] = p_order
+		if initiative_rank.has(cid):
+			entry["initiative_order"] = initiative_rank[cid]
 		if entry.get("kind") == KIND_NPC:
 			entry.erase("check_score")
 	return data

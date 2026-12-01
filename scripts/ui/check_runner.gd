@@ -19,6 +19,12 @@ extends RefCounted
 ## sheet in solo prep is an ordinary thing to do.
 ##
 
+## A check the GM called for, which nobody on this device asked for.
+##
+## Raised rather than handled here: whether an unprompted check interrupts the
+## player is a screen's decision, not this object's.
+signal check_arrived(check: SkillCheck)
+
 ## The GM has not answered within this many seconds.
 ##
 ## Not a failure: the ruling may still arrive. It exists so a player is told
@@ -44,6 +50,7 @@ var _transport: EnetTransport
 ## Rulings that arrived, keyed by check id, so a reply is matched to its request
 ## rather than to whatever was asked most recently.
 var _rulings: Dictionary = {}
+var _pending_requests: Dictionary = {}
 var _listening: bool = false
 
 
@@ -69,6 +76,7 @@ func use_transport(transport: EnetTransport) -> void:
 	_transport = transport
 	_listening = false
 	_rulings.clear()
+	_pending_requests.clear()
 	if _transport != null:
 		_transport.check_ruled.connect(_on_check_ruled)
 		_listening = true
@@ -84,7 +92,7 @@ func has_table() -> bool:
 ##
 ## Returns the resolved SkillCheck, or null if the person backed out. The caller
 ## does not need to know which of the three paths was taken.
-func run(doc: CharacterDoc, skill: Dictionary):
+func run(doc: CharacterDoc, skill: Dictionary, target_id: String = ""):
 	if doc == null or _rules == null:
 		return null
 
@@ -106,7 +114,7 @@ func run(doc: CharacterDoc, skill: Dictionary):
 		if not await _ask_for_own_step(check):
 			return null
 
-	return await _throw(check, doc)
+	return await _throw(check, doc, skill, target_id)
 
 
 ## Roll a check the GM asked for. `check` arrives with its step already set.
@@ -119,7 +127,7 @@ func run_called(check: SkillCheck, doc: CharacterDoc, skill: Dictionary):
 		await _explain_unusable(skill, score)
 		return null
 	check.accept(score)
-	return await _throw(check, doc)
+	return await _throw(check, doc, skill)
 
 
 # --- The three paths -------------------------------------------------------
@@ -207,6 +215,7 @@ func roll_notation(notation: String, label: String) -> int:
 
 
 func _await_ruling(check: SkillCheck) -> bool:
+	_pending_requests[check.check_id] = true
 	_transport.request_check(check.to_dict())
 
 	var waiting_route: RouteScene = null
@@ -238,6 +247,9 @@ func _await_ruling(check: SkillCheck) -> bool:
 			break
 		await tree.process_frame
 		waited += tree.root.get_process_delta_time()
+
+	_pending_requests.erase(check.check_id)
+	_rulings.erase(check.check_id)
 
 	if waiting_route != null and _router != null:
 		_router.dismiss_modal(waiting_route)
@@ -276,21 +288,78 @@ func _ask_for_own_step(check: SkillCheck, note: String = "") -> bool:
 	return true
 
 
-func _throw(check: SkillCheck, doc: CharacterDoc):
+func _throw(check: SkillCheck, doc: CharacterDoc, skill: Dictionary = {}, target_id: String = ""):
 	if _router == null:
 		return null
+	var casting: Dictionary = {}
+	var payment: Dictionary = {}
+	var fx_name := String(skill.get("name", ""))
+	if doc != null and _rules.is_fx_skill(skill) and not _rules.fx.get_specialty_skill(fx_name).is_empty():
+		var targets: Array = [{"id": _local_player_id(), "name": doc.get_hero_name() + " (you)"}]
+		if has_table():
+			for seat in _transport.table_seats():
+				var id := String(seat.get("player_id", ""))
+				var hero := String(seat.get("character_name", ""))
+				if id != _local_player_id() and not hero.is_empty():
+					targets.append({"id": id, "name": hero})
+		var selected = await _router.push(preload("res://scenes/ui/routes/fx_cast_route.tscn"), {
+			"palette": _palette, "rules": _rules, "character": doc.raw(),
+			"skill": skill, "targets": targets, "target_id": _local_player_id() if target_id.is_empty() else target_id})
+		if not selected is Dictionary:
+			return null
+		casting = selected
+		payment = doc.apply([CharacterDoc.FX, CharacterDoc.DAMAGE], func(character):
+			return _rules.fx.pay_activation(character, fx_name, int(casting.get("extra", 0))))
+		if not bool(payment.get("ok", false)):
+			await _explain_unusable(skill, payment)
+			return null
 	var outcome = await _router.push(TRAY_ROUTE, {
 		"palette": _palette,
 		"rules": _rules,
 		"check": check.to_dict(),
 	})
 	if typeof(outcome) != TYPE_DICTIONARY or not outcome.has("check"):
+		if not payment.is_empty():
+			doc.apply([CharacterDoc.FX, CharacterDoc.DAMAGE], func(character):
+				_rules.fx.refund_activation(character, payment))
 		return null
 
 	var resolved := SkillCheck.from_dict(outcome["check"])
 	last_check = resolved.to_dict()
 	_broadcast(resolved, outcome, doc)
+	if resolved.is_success() and not casting.is_empty():
+		await _apply_cast(doc, skill, resolved, casting)
 	return resolved
+
+
+func _apply_cast(doc: CharacterDoc, skill: Dictionary, check: SkillCheck, casting: Dictionary) -> void:
+	var skill_name := String(skill.get("name", ""))
+	var rank := _rules.fx.fx_skill_rank(doc.raw(), skill_name)
+	var healing_roll: Dictionary = {}
+	var track := String(casting.get("track", "wound"))
+	var notation := FxEffects.healing_roll_notation(skill_name, rank, track)
+	if not notation.is_empty():
+		if await roll_notation(notation, "%s healing" % skill_name) < 0:
+			return
+		healing_roll = last_notation.duplicate(true)
+	var targets: Array = casting.get("targets", [])
+	if not FxEffects.caster_self_damage(skill_name, targets.size()).is_empty():
+		doc.apply([CharacterDoc.DAMAGE], func(character):
+			FxEffects.apply_caster_self_damage(character, skill_name, targets.size()))
+	for target in targets:
+		var payload := {
+			"cast_id": check.check_id, "skill_name": skill_name, "rank": rank,
+			"degree": check.degree(), "track": casting.get("track", "wound"),
+			"healing_roll": healing_roll, "caster_name": doc.get_hero_name(),
+			"target_name": target.get("name", "Character"), "at": int(Time.get_unix_time_from_system()),
+		}
+		var id := String(target.get("id", ""))
+		payload["source_player_id"] = _local_player_id()
+		payload["target_player_id"] = id
+		if has_table():
+			_transport.send_buff(id, payload)
+		else:
+			doc.apply([CharacterDoc.FX, CharacterDoc.DAMAGE], func(character): FxEffects.apply(character, payload, _rules))
 
 
 ## Send the settled result to the table, as a fact.
@@ -313,15 +382,9 @@ func _broadcast(check: SkillCheck, outcome: Dictionary, doc: CharacterDoc) -> vo
 
 func _on_check_ruled(data: Dictionary) -> void:
 	var check := SkillCheck.from_dict(data)
-	_rulings[check.check_id] = check
+	if _pending_requests.has(check.check_id):
+		_rulings[check.check_id] = check
 	check_arrived.emit(check)
-
-
-## A check the GM called for, which nobody on this device asked for.
-##
-## Raised rather than handled here: whether an unprompted check interrupts the
-## player is a screen's decision, not this object's.
-signal check_arrived(check: SkillCheck)
 
 
 func _local_player_id() -> String:

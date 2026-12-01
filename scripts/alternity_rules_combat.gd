@@ -159,6 +159,42 @@ const LEGACY_IMPACT_KEYS := {
 }
 
 
+const SKILL_DODGE := 21
+const PARRY_SKILL_IDS := [11, 15]
+
+
+func _all_armor_rows(character: Dictionary) -> Array:
+	var rows: Array = []
+	var summary: Dictionary = _get_parent().equipment.equipment_summary(character)
+	var equipped = summary.get("equipped_armor", [])
+	if typeof(equipped) == TYPE_ARRAY:
+		rows.append_array(equipped)
+	# Cybertech plating is not part of the equipment summary's armor list, so it
+	# is gathered here rather than silently left out of the comparison.
+	rows.append_array(_get_parent().cybertech.cybertech_armor_rows(character))
+	return rows
+
+
+## Best trained parry skill (Melee Weapons - blade or Unarmed Attack - brawl)
+## for defending against a melee attack, or {} if untrained in both.
+func parry_skill_for(character: Dictionary) -> Dictionary:
+	var parent = _get_parent()
+	var best: Dictionary = {}
+	var best_ordinary := -1
+	for skill_id in PARRY_SKILL_IDS:
+		var skill: Dictionary = parent.get_skill_by_id(skill_id)
+		if skill.is_empty():
+			continue
+		var score: Dictionary = parent.skill_score(character, skill)
+		if not bool(score.get("usable", false)):
+			continue
+		var ordinary := AlternityNum.as_int(score.get("ordinary", 0))
+		if ordinary > best_ordinary:
+			best_ordinary = ordinary
+			best = skill
+	return best
+
+
 ## Every layer of armor that could absorb this kind of attack.
 ##
 ## Returns [{name, notation}] -- worn armor, a species' natural hide, cybertech
@@ -172,17 +208,8 @@ func armor_layers(character: Dictionary, impact_type: String) -> Array:
 		return []
 	var legacy_key := String(LEGACY_IMPACT_KEYS.get(impact, ""))
 
-	var rows: Array = []
-	var summary: Dictionary = _get_parent().equipment.equipment_summary(character)
-	var equipped = summary.get("equipped_armor", [])
-	if typeof(equipped) == TYPE_ARRAY:
-		rows.append_array(equipped)
-	# Cybertech plating is not part of the equipment summary's armor list, so it
-	# is gathered here rather than silently left out of the comparison.
-	rows.append_array(_get_parent().cybertech.cybertech_armor_rows(character))
-
 	var layers: Array = []
-	for row in rows:
+	for row in _all_armor_rows(character):
 		if typeof(row) != TYPE_DICTIONARY:
 			continue
 		var item: Dictionary = row.get("item", {})
@@ -209,14 +236,7 @@ func armor_layers(character: Dictionary, impact_type: String) -> Array:
 ## absorption does.
 func toughness_of(character: Dictionary) -> String:
 	var best := 0
-	var rows: Array = []
-	var summary: Dictionary = _get_parent().equipment.equipment_summary(character)
-	var equipped = summary.get("equipped_armor", [])
-	if typeof(equipped) == TYPE_ARRAY:
-		rows.append_array(equipped)
-	rows.append_array(_get_parent().cybertech.cybertech_armor_rows(character))
-
-	for row in rows:
+	for row in _all_armor_rows(character):
 		if typeof(row) != TYPE_DICTIONARY:
 			continue
 		var combat: Dictionary = row.get("item", {}).get("combat", {})
@@ -485,6 +505,7 @@ const KNOCKOUT_ROUNDS := 2
 ## say what happened rather than silently changing a sheet.
 ## Source: Player's Handbook p. 54, Gamemaster Guide p. 53.
 func end_scene(character: Dictionary) -> int:
+	FxEffects.end_scene(character)
 	var damage: Dictionary = character.get("damage", {})
 	var cleared := AlternityNum.as_int(damage.get("stun", 0))
 	if cleared > 0:

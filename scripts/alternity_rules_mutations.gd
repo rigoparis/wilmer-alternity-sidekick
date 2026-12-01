@@ -261,11 +261,11 @@ func can_add_mutation_advantage(character: Dictionary, mutation: Dictionary) -> 
 	var mutation_id := String(mutation.get("id", ""))
 	if mutation_id.is_empty() or get_mutation_advantage_by_id(mutation_id).is_empty():
 		return {"allowed": false, "reason": "Unknown mutation."}
+	var tier := String(mutation.get("tier", "Ordinary"))
+	if tier == "Amazing" and _get_parent().is_dark_matter(character):
+		return {"allowed": false, "reason": "Amazing mutations are prohibited in the Dark*Matter setting. Source: Dark*Matter Campaign Setting p. 74."}
 	if not _get_parent().is_entry_available(character, mutation):
 		return {"allowed": false, "reason": "Requires the %s setting." % String(mutation.get("setting", "Dark*Matter"))}
-	var tier := String(mutation.get("tier", "Ordinary"))
-	if tier == "Amazing" and _is_dark_matter(character):
-		return {"allowed": false, "reason": "Amazing mutations are prohibited in the Dark*Matter setting. Source: Dark*Matter Campaign Setting p. 74."}
 	if _mutation_selected(character, "advantages", mutation_id):
 		return {"allowed": false, "reason": "Already selected."}
 	var remaining := mutation_advantage_points_remaining(character)
@@ -290,11 +290,11 @@ func can_add_mutation_drawback(character: Dictionary, drawback: Dictionary) -> D
 	var drawback_id := String(drawback.get("id", ""))
 	if drawback_id.is_empty() or get_mutation_drawback_by_id(drawback_id).is_empty():
 		return {"allowed": false, "reason": "Unknown drawback."}
+	var tier := String(drawback.get("tier", "Slight"))
+	if tier == "Extreme" and _get_parent().is_dark_matter(character):
+		return {"allowed": false, "reason": "Extreme drawbacks are prohibited in the Dark*Matter setting. Source: Dark*Matter Campaign Setting p. 74."}
 	if not _get_parent().is_entry_available(character, drawback):
 		return {"allowed": false, "reason": "Requires the %s setting." % String(drawback.get("setting", "Dark*Matter"))}
-	var tier := String(drawback.get("tier", "Slight"))
-	if tier == "Extreme" and _is_dark_matter(character):
-		return {"allowed": false, "reason": "Extreme drawbacks are prohibited in the Dark*Matter setting. Source: Dark*Matter Campaign Setting p. 74."}
 	if _mutation_selected(character, "drawbacks", drawback_id):
 		return {"allowed": false, "reason": "Already selected."}
 	if drawback_id == "wild_mutation":
@@ -845,27 +845,12 @@ func _mutation_effects(mutation: Dictionary, effect_type: String) -> Array:
 
 
 func _is_dark_matter(character: Dictionary) -> bool:
-	if character.is_empty():
-		return false
-	var setting := String(character.get("setting", "")).strip_edges().to_lower()
-	return setting.contains("dark") or setting.contains("matter")
+	return _get_parent().is_dark_matter(character)
 
 
 func _roll_mutation_formula(formula: String) -> int:
-	var clean := formula.strip_edges().to_lower()
-	if clean.is_empty():
-		return 0
-	var sign_index := clean.find("+")
-	var sign_val := 1
-	if sign_index < 0:
-		sign_index = clean.find("-")
-		sign_val = -1
-	if clean.begins_with("d"):
-		var die_length := sign_index - 1 if sign_index > 0 else clean.length() - 1
-		var die_text := clean.substr(1, die_length)
-		var die_size: int = max(1, AlternityNum.as_int(die_text, 1))
-		var modifier := 0
-		if sign_index > 0:
-			modifier = sign_val * AlternityNum.as_int(clean.substr(sign_index + 1), 0)
-		return max(0, randi_range(1, die_size) + modifier)
-	return max(0, AlternityNum.as_int(clean, 0))
+	var term := DiceNotation.parse(formula)
+	if not bool(term.get("ok", false)):
+		return max(0, AlternityNum.as_int(formula.strip_edges(), 0))
+	var rolled: RollResult = RngSource.new().roll(term)
+	return max(0, rolled.total)

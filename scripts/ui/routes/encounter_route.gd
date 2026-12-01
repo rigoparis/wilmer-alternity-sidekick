@@ -106,7 +106,6 @@ func _render() -> void:
 	var controls_section := Widgets.section(_body, "", _palette)
 	controls_section.add_child(controls)
 	_controller.encounter_controls(controls)
-	_touch_pass(_body)
 	size_hint_changed.emit()
 
 func _card(parent: Container, fight: ActionRound, entry: Dictionary) -> void:
@@ -164,12 +163,4 @@ func _card(parent: Container, fight: ActionRound, entry: Dictionary) -> void:
 
 
 func _label(parent: Container, text: String, font_size: int = Widgets.FONT_CAPTION, accent: bool = false) -> void:
-	var label := Widgets.text(parent, text, _palette, font_size, _palette.accent if accent else _palette.text)
-	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	label.custom_minimum_size.x = 1
-
-func _touch_pass(node: Node) -> void:
-	if node is Control:
-		node.mouse_filter = Control.MOUSE_FILTER_PASS
-	for child in node.get_children():
-		_touch_pass(child)
+	Widgets.text(parent, text, _palette, font_size, _palette.accent if accent else _palette.text)

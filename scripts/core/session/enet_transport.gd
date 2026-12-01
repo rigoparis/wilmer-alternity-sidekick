@@ -115,10 +115,12 @@ const TO_GM := "gm"
 ## seat can connect.
 var allow_new_players: bool = true
 
+const MAX_PACKETS_PER_POLL := 64
+const MAX_PACKET_BYTES := 2 * 1024 * 1024
+
 var _peer: ENetMultiplayerPeer
 var _session: CampaignSession
 var _role: Role = Role.PLAYER
-var _tree: SceneTree
 
 ## Host side: peer id -> player_id. The only place the two are associated.
 var _peer_to_player: Dictionary = {}
@@ -146,10 +148,8 @@ var _remote_port: int = DEFAULT_PORT
 var _disconnect_reported: bool = false
 
 
-## `tree` is optional. Given one, the transport polls itself every frame; given
-## nothing, the caller must call poll().
-func _init(tree: SceneTree = null) -> void:
-	_tree = tree
+func _init() -> void:
+	pass
 
 
 # --- Hosting ---------------------------------------------------------------
@@ -259,8 +259,6 @@ func _bind_peer() -> void:
 	_peer.set_transfer_mode(MultiplayerPeer.TRANSFER_MODE_RELIABLE)
 	_peer.peer_connected.connect(_on_peer_connected)
 	_peer.peer_disconnected.connect(_on_peer_disconnected)
-	if _tree != null and not _tree.process_frame.is_connected(poll):
-		_tree.process_frame.connect(poll)
 
 
 func leave() -> void:
@@ -279,8 +277,6 @@ func leave() -> void:
 
 
 func _close_peer() -> void:
-	if _tree != null and _tree.process_frame.is_connected(poll):
-		_tree.process_frame.disconnect(poll)
 	if _peer != null:
 		_peer.close()
 	_peer = null
@@ -367,11 +363,15 @@ func poll() -> void:
 
 	# Re-checked each turn: handling a packet can tear the session down --
 	# leave() drops the peer -- and the condition would then dereference null.
-	while _peer != null and _peer.get_available_packet_count() > 0:
+	var processed := 0
+	while _peer != null and _peer.get_available_packet_count() > 0 and processed < MAX_PACKETS_PER_POLL:
+		processed += 1
 		# Peer first, then the packet: get_packet_peer() reports the sender of
 		# the packet still queued, and reading the packet advances past it.
 		var from_peer := _peer.get_packet_peer()
 		var raw := _peer.get_packet()
+		if raw.size() > MAX_PACKET_BYTES:
+			continue
 		var message = _decode(raw)
 		if typeof(message) != TYPE_DICTIONARY:
 			# A malformed packet is data from somewhere else on the network, not
@@ -406,11 +406,12 @@ func send_round(round_data: Dictionary) -> void:
 		return
 	var public_round := ActionRound.from_dict(round_data).to_public_dict() if not round_data.is_empty() else {}
 	_send_to_peer(MultiplayerPeer.TARGET_PEER_BROADCAST, {"kind": MSG_ROUND, "round": public_round})
+	send_roster()
 
 
 func send_roster() -> void:
 	if _role == Role.GM and _session != null:
-		_send_to_peer(MultiplayerPeer.TARGET_PEER_BROADCAST, {"kind": MSG_ROSTER, "seats": _session.public_seats()})
+		_send_to_peer(MultiplayerPeer.TARGET_PEER_BROADCAST, {"kind": MSG_ROSTER, "seats": _session.public_seats(), "optional_rules": _session.get_campaign_optional_rules()})
 
 
 ## Send a declared attack to the seat it lands on.
@@ -420,6 +421,8 @@ func send_roster() -> void:
 func send_attack(attack: Dictionary, to_player_id: String) -> void:
 	if _role != Role.GM:
 		push_error("EnetTransport.send_attack is the host's job")
+		return
+	if _session == null:
 		return
 	_session.queue_attack(attack, to_player_id)
 	var target := AlternityNum.as_int(_player_to_peer.get(to_player_id, 0))
@@ -436,12 +439,13 @@ func send_attack_result(attack: Dictionary) -> void:
 
 ## Send a buff or beneficial skill (e.g. Fortitude) to an ally or the table.
 func send_buff(target_player_id: String, buff: Dictionary) -> void:
-	buff["target_player_id"] = target_player_id
+	var copy := buff.duplicate(true)
+	copy["target_player_id"] = target_player_id
 	if _role == Role.GM:
-		var event := _log_and_broadcast(CampaignSession.EVENT_BUFF, _gm_player_id(), buff)
+		var event := _log_and_broadcast(CampaignSession.EVENT_BUFF, _gm_player_id(), copy)
 		event_received.emit(event)
 		return
-	_send_to_host({"kind": MSG_BUFF, "target_player_id": target_player_id, "buff": buff})
+	_send_to_host({"kind": MSG_BUFF, "target_player_id": target_player_id, "buff": copy})
 
 
 ## Tell the GM about a dodge, so the attacks that follow it are harder.
@@ -594,6 +598,12 @@ func _log_and_broadcast(kind: String, player_id: String, payload: Dictionary) ->
 ##
 ## A private line goes only to the seat it names. The GM already holds it -- the
 ## host is where the log lives -- so nothing is sent back to the sender either.
+func deliver_event(event: Dictionary) -> void:
+	if _role != Role.GM:
+		return
+	_deliver(event)
+
+
 func _deliver(event: Dictionary) -> void:
 	if _peer == null:
 		return
@@ -633,16 +643,19 @@ func _handle_as_host(from_peer: int, message: Dictionary) -> void:
 			# is dropped: without this an unannounced peer could write to the log.
 			if player_id.is_empty():
 				return
-			var roll: Dictionary = message.get("roll", {}) if typeof(message.get("roll")) == TYPE_DICTIONARY else {}
+			var roll: Dictionary = message.get("roll", {}).duplicate(true) if typeof(message.get("roll")) == TYPE_DICTIONARY else {}
+			roll["player_id"] = player_id
+			roll.erase("gm_only")
+			roll.erase("to")
 			var event := _log_and_broadcast(CampaignSession.EVENT_ROLL, player_id, roll)
 			roll_received.emit(player_id, roll)
 			event_received.emit(event)
 		MSG_ATTACK_RESULT:
 			var player_id := String(_peer_to_player.get(from_peer, ""))
-			if player_id.is_empty():
+			if player_id.is_empty() or _session == null:
 				return
 			var resolved: Dictionary = message.get("attack", {}) if typeof(message.get("attack")) == TYPE_DICTIONARY else {}
-			var is_combat: bool = _session != null and _session.has_round()
+			var is_combat: bool = _session.has_round()
 			if _session.resolve_attack(String(resolved.get("attack_id", "")), player_id, is_combat, resolved):
 				attack_resolved.emit(player_id, resolved)
 		MSG_DEFENCE:
@@ -688,14 +701,14 @@ func _handle_as_host(from_peer: int, message: Dictionary) -> void:
 			check_requested.emit(player_id, check)
 		MSG_CHECK_DISMISS:
 			var player_id := String(_peer_to_player.get(from_peer, ""))
-			if player_id.is_empty():
+			if player_id.is_empty() or _session == null:
 				return
 			var check_id := String(message.get("check_id", ""))
 			if _session.resolve_called_check(check_id, player_id):
 				check_dismissed.emit(player_id, check_id)
 		MSG_CHARACTER:
 			var player_id := String(_peer_to_player.get(from_peer, ""))
-			if player_id.is_empty():
+			if player_id.is_empty() or _session == null:
 				return
 			var snapshot: Dictionary = message.get("snapshot", {}) if typeof(message.get("snapshot")) == TYPE_DICTIONARY else {}
 			# Stored on the seat rather than logged. It is current state, and
@@ -722,9 +735,11 @@ func _handle_as_host(from_peer: int, message: Dictionary) -> void:
 			var player_id := String(_peer_to_player.get(from_peer, ""))
 			if player_id.is_empty():
 				return
-			var buff: Dictionary = message.get("buff", {})
+			var buff: Dictionary = message.get("buff", {}).duplicate(true) if typeof(message.get("buff")) == TYPE_DICTIONARY else {}
 			buff["source_player_id"] = player_id
 			buff["target_player_id"] = String(message.get("target_player_id", ""))
+			buff.erase("gm_only")
+			buff.erase("to")
 			var event := _log_and_broadcast(CampaignSession.EVENT_BUFF, player_id, buff)
 			buff_received.emit(buff)
 			event_received.emit(event)
@@ -736,6 +751,8 @@ func _handle_as_host(from_peer: int, message: Dictionary) -> void:
 ## one that survived since last week. Matching them is what turns a new
 ## connection into a returning player.
 func _handle_hello(from_peer: int, message: Dictionary) -> void:
+	if _session == null:
+		return
 	if AlternityNum.as_int(message.get("protocol", 0)) != PROTOCOL_VERSION:
 		_send_to_peer(from_peer, {
 			"kind": MSG_DENIED,
@@ -873,6 +890,8 @@ func _report_disconnect() -> void:
 func _handle_as_client(message: Dictionary) -> void:
 	match String(message.get("kind", "")):
 		MSG_ROSTER:
+			if message.get("optional_rules") is Dictionary:
+				_campaign_optional_rules = message["optional_rules"].duplicate(true)
 			var seats = message.get("seats", [])
 			if seats is Array:
 				_table_seats = seats.duplicate(true)
@@ -1022,7 +1041,4 @@ func _send_to_peer(target: int, message: Dictionary) -> void:
 ## packet from something else on the network is dropped quietly instead of
 ## pushing an engine error per packet.
 func _decode(raw: PackedByteArray) -> Variant:
-	var json := JSON.new()
-	if json.parse(raw.get_string_from_utf8()) != OK:
-		return null
-	return json.get_data()
+	return JsonUtil.parse(raw.get_string_from_utf8())

@@ -83,9 +83,13 @@ var rules
 var doc: CharacterDoc:
 	set(value):
 		if doc != value:
+			if doc != null and doc.changed.is_connected(_on_character_changed):
+				doc.changed.disconnect(_on_character_changed)
 			_staged_attacks.clear()
 			_simulated_character_state.clear()
 		doc = value
+		if doc != null and not doc.changed.is_connected(_on_character_changed):
+			doc.changed.connect(_on_character_changed)
 		_recover_staged_attacks()
 
 
@@ -99,7 +103,7 @@ func _character_key() -> String:
 		key = doc.source_file if not doc.source_file.is_empty() else doc.get_hero_name()
 		if key.is_empty():
 			key = CampaignSession.new_id()
-		doc.apply([CharacterDoc.META], func(character): character["combat_character_key"] = key)
+		_apply_without_auto_sync([CharacterDoc.META], func(character): character["combat_character_key"] = key)
 	return key
 
 var campaign_name: String = ""
@@ -135,6 +139,26 @@ var _staged_attacks: Array = []
 var _simulated_character_state: Dictionary = {}
 var _reconnect_due_msec: int = 0
 var _reconnect_attempts: int = 0
+var _syncing_character := false
+
+
+func _apply_without_auto_sync(sections: Array, action: Callable) -> Variant:
+	var prev := _syncing_character
+	_syncing_character = true
+	var result: Variant = doc.apply(sections, action)
+	_syncing_character = prev
+	return result
+
+
+func _on_character_changed(_sections: PackedStringArray) -> void:
+	if _syncing_character:
+		return
+	_syncing_character = true
+	_apply_campaign_rules()
+	if store != null:
+		store.save(doc)
+	push_character()
+	_syncing_character = false
 
 
 
@@ -181,6 +205,7 @@ func campaign_id() -> String:
 
 
 func _on_roster_changed() -> void:
+	_apply_campaign_rules()
 	changed.emit()
 
 
@@ -226,22 +251,24 @@ func commit(character_doc: CharacterDoc) -> Dictionary:
 	return applied
 
 
+func apply_campaign_rules() -> Dictionary:
+	return _apply_campaign_rules()
+
+
 func _apply_campaign_rules() -> Dictionary:
 	var applied := {}
 	if doc == null or rules == null or transport == null:
 		return applied
 	var table_rules := transport.campaign_optional_rules()
-	if table_rules.is_empty():
-		return applied
-
-	doc.apply(CharacterDoc.ALL, func(character):
-		for rule_id in table_rules:
-			var wanted := bool(table_rules[rule_id])
-			var current: Dictionary = character.get("optional_rules", {})
-			if bool(current.get(rule_id, false)) == wanted:
-				continue
-			rules.set_optional_rule(character, String(rule_id), wanted)
-			applied[rule_id] = wanted)
+	for rule in AlternityRules.OPTIONAL_RULES:
+		var rule_id := String(rule.get("id", ""))
+		var wanted := bool(table_rules.get(rule_id, false))
+		if bool(doc.raw().get("optional_rules", {}).get(rule_id, false)) != wanted:
+			applied[rule_id] = wanted
+	if not applied.is_empty():
+		_apply_without_auto_sync(CharacterDoc.ALL, func(character):
+			for rule_id in applied:
+				rules.set_optional_rule(character, String(rule_id), applied[rule_id]))
 
 	if not applied.is_empty() and store != null:
 		store.save(doc)
@@ -315,8 +342,25 @@ func table_allies() -> Array:
 
 func leave() -> void:
 	if transport != null:
+		for sig_pair in [
+			[transport.event_received, _on_event],
+			[transport.events_replayed, _on_replay],
+			[transport.check_ruled, _on_check_ruled],
+			[transport.round_updated, _on_round_updated],
+			[transport.roster_changed, _on_roster_changed],
+			[transport.attack_received, _on_attack_received],
+			[transport.pending_work_received, _on_pending_work_received],
+			[transport.player_connected, _on_transport_connected],
+			[transport.phase_commit_requested, _on_phase_commit_requested],
+			[transport.attack_cancelled, _on_attack_cancelled],
+			[transport.transport_error, _on_transport_error],
+		]:
+			if (sig_pair[0] as Signal).is_connected(sig_pair[1]):
+				(sig_pair[0] as Signal).disconnect(sig_pair[1])
 		transport.leave()
 		transport = null
+	# Break the RefCounted cycle (TableSession -> doc -> changed -> TableSession).
+	doc = null
 	_reconnect_due_msec = 0
 	_reconnect_attempts = 0
 
@@ -355,7 +399,9 @@ func _on_event(event: Dictionary) -> void:
 func _on_replay(replayed: Array) -> void:
 	for event in replayed:
 		_absorb(event)
-		_remember(event)
+		_remember(event, false)
+	if identity != null and not replayed.is_empty():
+		identity.flush()
 	changed.emit()
 
 
@@ -564,7 +610,7 @@ func apply_attack(attack: CombatAttack, absorbed: int, parried: bool = false) ->
 	# so an outcome assigned inside one would be lost on the way out, and the
 	# damage would land on the sheet while the report said nothing happened.
 	var toughness: String = rules.combat.toughness_of(doc.raw())
-	var outcome: Dictionary = doc.apply([CharacterDoc.DAMAGE], func(character):
+	var outcome: Dictionary = _apply_without_auto_sync([CharacterDoc.DAMAGE], func(character):
 		return rules.apply_damage(
 			character,
 			attack.damage,
@@ -601,7 +647,7 @@ func commit_staged_damage() -> Dictionary:
 		if attack != null:
 			if attack.hits() and not parried and not doc.has_applied_attack(attack.attack_id):
 				var toughness: String = rules.combat.toughness_of(doc.raw())
-				doc.apply([CharacterDoc.DAMAGE], func(character):
+				_apply_without_auto_sync([CharacterDoc.DAMAGE], func(character):
 					var res = rules.apply_damage(
 						character,
 						attack.damage,
@@ -627,7 +673,9 @@ func commit_staged_damage() -> Dictionary:
 		var cid := campaign_id()
 		if not cid.is_empty():
 			for attack_id in committed_attack_ids:
-				identity.remember_attack_committed(cid, attack_id)
+				identity.remember_attack_committed(cid, attack_id, false)
+			if not committed_attack_ids.is_empty():
+				identity.flush()
 	push_character()
 	changed.emit()
 	return {"ok": true, "committed_ids": committed_attack_ids}
@@ -697,8 +745,9 @@ func report_attack(
 		absorbed = AlternityNum.as_int(progress.get("absorbed", absorbed))
 		parried = bool(progress.get("parried", parried))
 	var down := knocked_out or bool(outcome.get("knocked_out", false))
+	var char_state: Dictionary = {}
 	if doc != null and rules != null:
-		var char_state := _simulated_character_state if not _simulated_character_state.is_empty() else doc.raw()
+		char_state = _simulated_character_state if not _simulated_character_state.is_empty() else doc.raw()
 		down = down or rules.combat.is_knocked_out(char_state)
 	attack.details["armor_rule"] = "Roll every armor layer; only the highest absorption applies."
 	attack.resolve({
@@ -711,7 +760,7 @@ func report_attack(
 		"damage_type": String(outcome.get("damage_type", attack.track_name())),
 		"knocked_out": down,
 		"endurance_failed": bool(outcome.get("endurance_failed", false)),
-		"condition": rules.combat.condition_of(doc.raw()) if doc != null and rules != null else "",
+		"condition": rules.combat.condition_of(char_state) if not char_state.is_empty() and rules != null else "",
 	})
 	if identity != null:
 		identity.remember_attack_resolved(campaign_id(), attack.to_dict())
@@ -929,13 +978,14 @@ func send_action_check(check: SkillCheck, expected_round_id: String = "") -> voi
 	})
 
 
-func _remember(event: Dictionary) -> void:
+func _remember(event: Dictionary, persist_seq: bool = true) -> void:
 	events.append(event)
 	if events.size() > FEED_LENGTH:
 		events = events.slice(events.size() - FEED_LENGTH)
 	# Remember how far this device's copy got, so a reconnect asks for the gap
 	# rather than the whole campaign.
-	identity.note_seq(campaign_id(), AlternityNum.as_int(event.get("seq", 0)))
+	if identity != null:
+		identity.note_seq(campaign_id(), AlternityNum.as_int(event.get("seq", 0)), persist_seq)
 
 
 ## Apply anything in an event that this device owns the consequences of.
@@ -956,7 +1006,7 @@ func _absorb(event: Dictionary) -> void:
 		if transport != null and String(event.get("player_id", "")) == transport.local_player_id() and doc != null:
 			var payload_set: Dictionary = event.get("payload", {}) if typeof(event.get("payload")) == TYPE_DICTIONARY else {}
 			var new_ap := AlternityNum.as_int(payload_set.get("new_ap", 0))
-			doc.apply(CharacterDoc.ALL, func(character):
+			_apply_without_auto_sync(CharacterDoc.ALL, func(character):
 				character["achievement_points"] = new_ap)
 			if store != null:
 				store.save(doc)
@@ -965,7 +1015,7 @@ func _absorb(event: Dictionary) -> void:
 		return
 	if kind != CampaignSession.EVENT_AP_AWARD:
 		return
-	if String(event.get("player_id", "")) != transport.local_player_id():
+	if transport == null or String(event.get("player_id", "")) != transport.local_player_id():
 		return
 
 	var payload: Dictionary = event.get("payload", {}) if typeof(event.get("payload")) == TYPE_DICTIONARY else {}
@@ -980,7 +1030,7 @@ func _absorb(event: Dictionary) -> void:
 		trouble.emit("The GM awarded %d AP, but no hero is committed to this table yet." % amount)
 		return
 
-	doc.apply(CharacterDoc.ALL, func(character):
+	_apply_without_auto_sync(CharacterDoc.ALL, func(character):
 		character["achievement_points"] = AlternityNum.as_int(character.get("achievement_points", 0)) + amount)
 	if store != null:
 		store.save(doc)
@@ -996,9 +1046,22 @@ func _absorb_buff(event: Dictionary) -> void:
 	var target_id := String(payload.get("target_player_id", ""))
 	var my_id := transport.local_player_id() if transport != null else ""
 	if (target_id == my_id or (target_id.is_empty() and String(event.get("player_id", "")) == my_id)) and doc != null:
+		if payload.has("skill_name") and payload.has("cast_id"):
+			var cast_id := String(payload.get("cast_id", ""))
+			var already_applied: Dictionary = doc.raw().get("applied_fx_casts", {})
+			if not cast_id.is_empty() and already_applied.has(cast_id):
+				return
+			var applied: bool = _apply_without_auto_sync([CharacterDoc.FX, CharacterDoc.DAMAGE], func(character):
+				return FxEffects.apply(character, payload, rules))
+			if applied:
+				if store != null:
+					store.save(doc)
+				push_character()
+				buff_applied.emit(payload)
+			return
 		var temp_boxes: Dictionary = payload.get("temporary_durability", {})
 		if not temp_boxes.is_empty():
-			doc.apply([CharacterDoc.DAMAGE], func(character):
+			_apply_without_auto_sync([CharacterDoc.DAMAGE], func(character):
 				character["temporary_durability"] = temp_boxes.duplicate(true)
 			)
 			if store != null:
@@ -1018,10 +1081,8 @@ func _absorb_buff(event: Dictionary) -> void:
 func _end_the_scene() -> void:
 	if doc == null or rules == null:
 		return
-	var cleared: int = doc.apply([CharacterDoc.DAMAGE], func(character):
+	var cleared: int = _apply_without_auto_sync([CharacterDoc.FX, CharacterDoc.DAMAGE], func(character):
 		return rules.combat.end_scene(character))
-	if cleared <= 0:
-		return
 	if store != null:
 		store.save(doc)
 	push_character()
@@ -1070,6 +1131,8 @@ func describe(event: Dictionary) -> String:
 			return "%s's achievement points were set to %d" % [who, AlternityNum.as_int(payload.get("new_ap", 0))]
 		CampaignSession.EVENT_SCENE_END:
 			return "The scene ended -- your stun clears"
+		CampaignSession.EVENT_ATTACK:
+			return CombatAttack.from_dict(payload).describe()
 		CampaignSession.EVENT_CHECK:
 			return "The GM asked %s for %s" % [String(payload.get("target_name", "Everyone")), SkillCheck.from_dict(payload).describe()]
 		CampaignSession.EVENT_JOIN:

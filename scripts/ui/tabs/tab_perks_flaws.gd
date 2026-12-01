@@ -22,7 +22,11 @@ const TIER_SEPARATOR := "|"
 
 
 func watched_sections() -> Array:
-	return [CharacterDoc.PERKS_FLAWS, CharacterDoc.SKILLS, CharacterDoc.ACHIEVEMENTS]
+	return [
+		CharacterDoc.PERKS_FLAWS, CharacterDoc.SKILLS, CharacterDoc.ACHIEVEMENTS,
+		CharacterDoc.ABILITIES, CharacterDoc.CYBERTECH, CharacterDoc.FX,
+		CharacterDoc.OPTIONAL_RULES, CharacterDoc.META, CharacterDoc.SUPPLEMENTS,
+	]
 
 
 func build(container: Container) -> void:

@@ -149,6 +149,8 @@ static func section_with_action(
 	label.text = title
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.custom_minimum_size = Vector2(1, 0)
 	label.add_theme_color_override("font_color", palette.text)
 	label.add_theme_font_size_override("font_size", FONT_SECTION_TITLE)
 	header_row.add_child(label)
@@ -255,6 +257,8 @@ static func rest_row(
 static func subheading(parent: Container, content: String, palette: ThemePalette) -> Label:
 	var label := Label.new()
 	label.text = content
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.custom_minimum_size = Vector2(1, 0)
 	label.add_theme_color_override("font_color", palette.text)
 	label.add_theme_font_size_override("font_size", FONT_SUBHEADING)
 	parent.add_child(label)

@@ -56,15 +56,23 @@ var career_packages: Array = []
 var career_packages_by_id: Dictionary = {}
 
 
-func load_core_data(path := "res://data/rules/alternity_core.json") -> void:
+func _load_json_data(path: String, expected_type: int, label: String, log_errors: bool = true) -> Variant:
 	var file := FileAccess.open(path, FileAccess.READ)
 	if file == null:
-		push_error("Unable to load Alternity rule data: %s" % path)
-		return
-
+		if log_errors:
+			push_error("Unable to load Alternity %s data: %s" % [label, path])
+		return null
 	var parsed = JSON.parse_string(file.get_as_text())
-	if typeof(parsed) != TYPE_DICTIONARY:
-		push_error("Alternity rule data is not valid JSON: %s" % path)
+	if typeof(parsed) != expected_type:
+		if log_errors:
+			push_error("Alternity %s data is not valid JSON: %s" % [label, path])
+		return null
+	return parsed
+
+
+func load_core_data(path := "res://data/rules/alternity_core.json") -> void:
+	var parsed = _load_json_data(path, TYPE_DICTIONARY, "rule")
+	if parsed == null:
 		return
 
 	data = parsed
@@ -116,14 +124,8 @@ func _load_equipment_catalog(path := "res://data/rules/equipment_core.json") -> 
 	equipment_catalog.clear()
 	equipment_by_id.clear()
 
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		push_error("Unable to load Alternity equipment data: %s" % path)
-		return
-
-	var parsed = JSON.parse_string(file.get_as_text())
-	if typeof(parsed) != TYPE_DICTIONARY:
-		push_error("Alternity equipment data is not valid JSON: %s" % path)
+	var parsed = _load_json_data(path, TYPE_DICTIONARY, "equipment")
+	if parsed == null:
 		return
 
 	equipment_sources = parsed.get("sources", [])
@@ -138,14 +140,8 @@ func _load_achievement_catalog(path := "res://data/rules/achievements_core.json"
 	achievement_catalog.clear()
 	achievements_by_id.clear()
 
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		push_error("Unable to load Alternity achievement data: %s" % path)
-		return
-
-	var parsed = JSON.parse_string(file.get_as_text())
-	if typeof(parsed) != TYPE_DICTIONARY:
-		push_error("Alternity achievement data is not valid JSON: %s" % path)
+	var parsed = _load_json_data(path, TYPE_DICTIONARY, "achievement")
+	if parsed == null:
 		return
 
 	achievement_profiles = parsed.get("profiles", [])
@@ -165,14 +161,8 @@ func _load_mutation_catalog(path := "res://data/rules/mutations_core.json") -> v
 	mutation_advantages_by_id.clear()
 	mutation_drawbacks_by_id.clear()
 
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		push_error("Unable to load Alternity mutation data: %s" % path)
-		return
-
-	var parsed = JSON.parse_string(file.get_as_text())
-	if typeof(parsed) != TYPE_DICTIONARY:
-		push_error("Alternity mutation data is not valid JSON: %s" % path)
+	var parsed = _load_json_data(path, TYPE_DICTIONARY, "mutation")
+	if parsed == null:
 		return
 
 	mutation_rules = parsed.get("rules", [])
@@ -217,14 +207,8 @@ func _load_cybertech_catalog(path := "res://data/rules/cybertech_core.json") -> 
 	cybertech_catalog.clear()
 	cybertech_catalog_by_id.clear()
 
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		push_error("Unable to load Alternity cybertech data: %s" % path)
-		return
-
-	var parsed = JSON.parse_string(file.get_as_text())
-	if typeof(parsed) != TYPE_ARRAY:
-		push_error("Alternity cybertech data is not a valid JSON array: %s" % path)
+	var parsed = _load_json_data(path, TYPE_ARRAY, "cybertech")
+	if parsed == null:
 		return
 
 	cybertech_catalog = parsed
@@ -243,14 +227,8 @@ func _load_fx_catalog(path := "res://data/rules/fx_core.json") -> void:
 	fx_specialty_skills_by_broad.clear()
 	fx_specialty_skills_by_name.clear()
 
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		push_error("Unable to load Alternity fx data: %s" % path)
-		return
-
-	var parsed = JSON.parse_string(file.get_as_text())
-	if typeof(parsed) != TYPE_DICTIONARY:
-		push_error("Alternity fx data is not valid JSON: %s" % path)
+	var parsed = _load_json_data(path, TYPE_DICTIONARY, "fx")
+	if parsed == null:
 		return
 
 	var broad_dict = parsed.get("broad_skills", {})
@@ -281,12 +259,8 @@ func _load_career_packages_catalog(path := "res://data/rules/career_packages.jso
 	career_packages.clear()
 	career_packages_by_id.clear()
 
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		return
-
-	var parsed = JSON.parse_string(file.get_as_text())
-	if typeof(parsed) != TYPE_DICTIONARY:
+	var parsed = _load_json_data(path, TYPE_DICTIONARY, "career packages", false)
+	if parsed == null:
 		return
 
 	career_packages = parsed.get("packages", [])
@@ -298,14 +272,8 @@ func _load_career_packages_catalog(path := "res://data/rules/career_packages.jso
 
 
 func _load_psionics_catalog(path := "res://data/rules/psionics_core.json") -> void:
-	var file := FileAccess.open(path, FileAccess.READ)
-	if file == null:
-		push_error("Unable to load Alternity psionics data: %s" % path)
-		return
-
-	var parsed = JSON.parse_string(file.get_as_text())
-	if typeof(parsed) != TYPE_DICTIONARY:
-		push_error("Alternity psionics data is not valid JSON: %s" % path)
+	var parsed = _load_json_data(path, TYPE_DICTIONARY, "psionics")
+	if parsed == null:
 		return
 
 	var psionics_skills: Array = parsed.get("skills", [])
@@ -877,6 +845,7 @@ func effective_abilities(character: Dictionary) -> Dictionary:
 	var result := achievement_adjusted_abilities(character)
 	for ability in ABILITIES:
 		result[ability] = max(1, _as_int(result.get(ability, 10)) + mutations.mutation_ability_bonus(character, ability) + cybertech.cybertech_stat_bonus(character, ability) + fx.permanent_fx_stat_bonus(character, ability))
+		result[ability] += FxEffects.modifier(character, ability)
 	return result
 
 
@@ -1059,7 +1028,7 @@ func character_resistance_modifier(character: Dictionary, ability: String) -> in
 	if ability == "DEX":
 		rm -= equipment.equipped_armor_action_penalty(character)
 
-	return rm
+	return rm + FxEffects.modifier(character, "resistance") + (FxEffects.modifier(character, "physical_resistance") if ability in ["STR", "DEX"] else 0)
 
 
 ## Returns the untrained score (floor(Ability Score / 2)) used for untrained skill checks.
@@ -1204,30 +1173,33 @@ func action_check(character: Dictionary) -> Dictionary:
 	var ordinary := base + _as_int(profession.get("action_bonus", 0)) + achievements.achievement_effect_total(character, "action_check_score")
 	var good := int(floor(ordinary / 2.0))
 	var amazing := int(floor(ordinary / 4.0))
-	var action_step := _as_int(current_species.get("action_step", 0)) + achievements.achievement_effect_total(character, "action_check_step") + mutations.mutation_action_check_step(character) + cybertech.cybertech_action_check_step(character)
-	if is_flaw_selected(character, "slow"):
-		action_step += 1
+	var sp_step := _as_int(current_species.get("action_step", 0))
+	var ach_step := achievements.achievement_effect_total(character, "action_check_step")
+	var mut_step := mutations.mutation_action_check_step(character)
+	var cyb_step := cybertech.cybertech_action_check_step(character)
+	var slow_selected := is_flaw_selected(character, "slow")
 	var armor_penalty := equipment.equipped_armor_action_penalty(character)
-	var penalty := dazed_penalty(character) + armor_penalty
+	var dazed := dazed_penalty(character)
+	var fx_step := FxEffects.modifier(character, "action")
+
+	var action_step := sp_step + ach_step + mut_step + cyb_step + (1 if slow_selected else 0) + fx_step
+	var penalty := dazed + armor_penalty
 
 	var step_breakdown: Array = []
-	var sp_step := _as_int(current_species.get("action_step", 0))
+	if fx_step != 0:
+		step_breakdown.append({"source": "Active FX", "step": fx_step})
 	if sp_step != 0:
 		step_breakdown.append({"source": "Species Trait", "step": sp_step, "detail": "Species inherent action speed modifier"})
-	var ach_step := achievements.achievement_effect_total(character, "action_check_step")
 	if ach_step != 0:
 		step_breakdown.append({"source": "Perks / Achievements", "step": ach_step, "detail": "Achievement bonus"})
-	var mut_step := mutations.mutation_action_check_step(character)
 	if mut_step != 0:
 		step_breakdown.append({"source": "Mutations", "step": mut_step, "detail": "Mutation action modifier"})
-	var cyb_step := cybertech.cybertech_action_check_step(character)
 	if cyb_step != 0:
 		step_breakdown.append({"source": "Cybertech", "step": cyb_step, "detail": "Cybernetic neural reflex enhancement"})
-	if is_flaw_selected(character, "slow"):
+	if slow_selected:
 		step_breakdown.append({"source": "Flaw: Slow", "step": 1, "detail": "Slow flaw adds +1 step penalty to initiative"})
 	if armor_penalty != 0:
 		step_breakdown.append({"source": "Equipped Armor", "step": armor_penalty, "detail": "Armor bulk penalty to action check"})
-	var dazed := dazed_penalty(character)
 	if dazed != 0:
 		step_breakdown.append({"source": "Damage / Dazed Condition", "step": dazed, "detail": "Penalty from marked Mortal/Fatigue damage or Dazed state"})
 
@@ -1307,7 +1279,7 @@ func dazed_penalty(character: Dictionary) -> int:
 		if _as_int(dmg.get("wound", 0)) > dazed_threshold(_as_int(max_durability.get("wound", 0))):
 			penalty += 1
 
-	return penalty
+	return FxEffects.damage_penalty(character, penalty)
 
 
 func durability(character: Dictionary) -> Dictionary:
@@ -1346,8 +1318,7 @@ func durability(character: Dictionary) -> Dictionary:
 func encumbrance(character: Dictionary) -> Dictionary:
 	var abilities := effective_abilities(character)
 	var str_score := _as_int(abilities.get("STR", 10))
-	var eq_summary: Dictionary = equipment.equipment_summary(character)
-	var mass := _as_float(eq_summary.get("total_mass", 0.0))
+	var mass: float = equipment.carried_mass(character)
 	var light_limit := float(str_score * 2)
 	var heavy_limit := float(str_score * 4)
 	var severe_limit := float(str_score * 5)
@@ -2371,26 +2342,20 @@ func skill_score(character: Dictionary, skill: Dictionary) -> Dictionary:
 			base_ability = untrained_score(base_ability)
 	var ordinary := base_ability + rank_bonus
 	var good := int(floor(ordinary / 2.0))
-	var step := 1 if is_broad or using_broad_score else 0
-	step += _species_skill_step_bonus(character, skill_id)
-	step += mutations.mutation_skill_step_bonus(character, skill_id)
-	step += dazed_penalty(character)
-	
+	var sp_skill_bonus := _species_skill_step_bonus(character, skill_id)
+	var mut_skill_bonus := mutations.mutation_skill_step_bonus(character, skill_id)
+	var dazed := dazed_penalty(character)
+	var step := (1 if is_broad or using_broad_score else 0) + sp_skill_bonus + mut_skill_bonus + dazed
+
 	var step_breakdown: Array = []
 	if is_broad:
 		step_breakdown.append({"source": "Broad Skill Check", "step": 1, "detail": "Broad skills suffer a +1 step penalty (+d4)"})
 	elif using_broad_score:
 		step_breakdown.append({"source": "Covered by Broad Skill", "step": 1, "detail": "Untrained specialty covered by broad skill (+1 step penalty)"})
-
-	var sp_skill_bonus := _species_skill_step_bonus(character, skill_id)
 	if sp_skill_bonus != 0:
 		step_breakdown.append({"source": "Species Aptitude", "step": sp_skill_bonus, "detail": "Inherent species trait modifier"})
-
-	var mut_skill_bonus := mutations.mutation_skill_step_bonus(character, skill_id)
 	if mut_skill_bonus != 0:
 		step_breakdown.append({"source": "Mutation Trait", "step": mut_skill_bonus, "detail": "Mutation modifier"})
-
-	var dazed := dazed_penalty(character)
 	if dazed != 0:
 		step_breakdown.append({"source": "Damage / Dazed Condition", "step": dazed, "detail": "Penalty from marked Mortal/Fatigue damage or Dazed state"})
 
@@ -2410,6 +2375,12 @@ func skill_score(character: Dictionary, skill: Dictionary) -> Dictionary:
 			step_breakdown.append({"source": "Mindwalker Focus", "step": -1, "detail": "Psionic focus -1 step bonus"})
 			
 	# Combat Spec profession bonus (-1 step to chosen combat specialty skill)
+	var effect_skill := skill.duplicate()
+	effect_skill["broad_name"] = String(get_skill_by_id(parent_broad_id).get("name", ""))
+	var support_step := FxEffects.modifier(character, "skill", effect_skill)
+	step += support_step
+	if support_step != 0:
+		step_breakdown.append({"source": "Active FX", "step": support_step})
 	if _as_int(character.get("profession_id", 0)) == 0: # Combat Spec primary
 		if skill.get("type", "") == "specialty" and _as_int(character.get("combat_spec_bonus_specialty", -1)) == skill_id:
 			step -= 1
@@ -2609,12 +2580,13 @@ func _validate_abilities(character: Dictionary, messages: Array) -> void:
 			messages.append("Ability total must be %d (campaign target); current total is %d." % [target, total])
 
 	var abilities: Dictionary = character.get("abilities", {})
+	var ach_abilities := achievement_adjusted_abilities(character)
 	for ability in ABILITIES:
 		var limits := ability_limits(character, ability)
 		var score := _as_int(abilities.get(ability, 0))
 		if score < _as_int(limits[0]) or score > _as_int(limits[1]):
 			messages.append("%s must be between %d and %d for this species and profession. Source: Player's Handbook Tables P1 and P3." % [ability, _as_int(limits[0]), _as_int(limits[1])])
-		var achievement_adjusted_score := _as_int(achievement_adjusted_abilities(character).get(ability, score))
+		var achievement_adjusted_score := _as_int(ach_abilities.get(ability, score))
 		if achievement_adjusted_score > _as_int(limits[1]):
 			messages.append("%s achievement increases exceed the species maximum of %d. Source: Player's Handbook Table P29." % [ability, _as_int(limits[1])])
 
@@ -2977,12 +2949,11 @@ func _validate_cybertech(character: Dictionary, messages: Array) -> void:
 
 func summary(character: Dictionary) -> Dictionary:
 	ensure_character_shape(character)
-	var current_hash := character.hash()
-	if current_hash == _last_character_hash and not _cached_summary.is_empty():
-		return _cached_summary
 
 	var used_points := skill_points_used(character)
+	var total_skill_budget := skill_budget(character)
 	var broad_used := broad_skills_used(character)
+	var max_broads := max_broad_skills(character)
 	var additional_broad_used := additional_broad_skills_used(character)
 	var additional_broad_max := additional_broad_skill_limit(character)
 	var achievement_points := _as_int(character.get("achievement_points", 0))
@@ -2999,7 +2970,7 @@ func summary(character: Dictionary) -> Dictionary:
 			sold_broads_count += 1
 
 	character["achievement_points_available"] = achievement_available
-	_cached_summary = {
+	return {
 		"achievement_level": achievements.achievement_level_for_points(achievement_points),
 		"achievement_points": achievement_points,
 		"achievement_points_for_sp": achievements.achievement_points_for_current_level(achievement_points),
@@ -3013,10 +2984,10 @@ func summary(character: Dictionary) -> Dictionary:
 		"ability_total": ability_total(character),
 		"ability_target": ability_point_total(character),
 		"effective_abilities": effective_abilities(character),
-		"skill_budget": skill_budget(character),
+		"skill_budget": total_skill_budget,
 		"skill_points_used": used_points,
 		"skill_purchase_points_used": skill_purchase_points,
-		"skill_points_remaining": skill_budget(character) - used_points,
+		"skill_points_remaining": total_skill_budget - used_points,
 		"achievement_benefit_points_used": achievement_spending,
 		"achievements.selected_achievements": achievements.selected_achievements(character),
 		"perk_points_used": perk_points,
@@ -3024,8 +2995,8 @@ func summary(character: Dictionary) -> Dictionary:
 		"flaw_skill_points_bonus": flaw_bonus,
 		"flaw_count": selected_flaw_count(character),
 		"broad_skills_used": broad_used,
-		"max_broad_skills": max_broad_skills(character),
-		"broad_skills_remaining": max_broad_skills(character) - broad_used,
+		"max_broad_skills": max_broads,
+		"broad_skills_remaining": max_broads - broad_used,
 		"racial_broad_skills": racial_broad_skills_count(character),
 		"additional_broad_skills_used": additional_broad_used,
 		"additional_broad_skill_limit": additional_broad_max,
@@ -3043,8 +3014,6 @@ func summary(character: Dictionary) -> Dictionary:
 		"fx_defense_forms": fx.fx_defense_forms(character),
 		"validations": validate(character),
 	}
-	_last_character_hash = current_hash
-	return _cached_summary
 
 
 ## Evaluate a dice check against a target score.
@@ -3452,6 +3421,9 @@ func roll_method_3_dice(rng: RandomNumberGenerator = null) -> Array:
 ## and because the upgrade half genuinely is optional -- see
 ## character_upgraded_damage_degree.
 func character_degraded_damage_grade(_character: Dictionary, damage_type: String, weapon_grade: String, target_toughness: String) -> String:
+	weapon_grade = FxEffects.weapon_grade(_character, weapon_grade)
+	if weapon_grade == "none":
+		return "none"
 	if weapon_grade.is_empty() or target_toughness.is_empty():
 		return damage_type
 	return degrade_damage_grade(damage_type, weapon_grade, target_toughness)
@@ -3579,6 +3551,9 @@ func upgrade_damage_degree(degree: String, weapon_grade: String, target_toughnes
 ## offering one as a guideline. So one is the game and the other is a suggestion,
 ## and a table gets to decide about the suggestion.
 func character_upgraded_damage_degree(character: Dictionary, degree: String, weapon_grade: String, target_toughness: String) -> String:
+	weapon_grade = FxEffects.weapon_grade(character, weapon_grade)
+	if weapon_grade == "none":
+		return degree
 	if weapon_grade.is_empty() or target_toughness.is_empty():
 		return degree
 	if not optional_rule_enabled(character, "damage_upgrading"):
@@ -3856,8 +3831,8 @@ func skill_rank_benefit_groups(character: Dictionary) -> Array:
 				"entries": entries,
 			})
 			
-	# FX skills rank benefits
-	if fx.is_fx_talent(character):
+	# FX skills rank benefits (both Talents and Adepts)
+	if fx.is_fx_active(character):
 		for s in fx.selected_fx_skills(character):
 			if s.get("type", "") == "specialty":
 				var s_name = String(s.get("name", ""))
@@ -3865,12 +3840,12 @@ func skill_rank_benefit_groups(character: Dictionary) -> Array:
 				var benefits: Dictionary = s.get("rank_benefits", {})
 				if benefits.is_empty():
 					continue
-					
+
 				var entries := []
 				var thresholds := benefits.keys()
-				thresholds.sort_custom(func(a, b): return int(a) < int(b))
+				thresholds.sort_custom(func(a, b): return _as_int(a) < _as_int(b))
 				for threshold in thresholds:
-					var required_rank := int(threshold)
+					var required_rank := _as_int(threshold)
 					if rank >= required_rank:
 						entries.append({
 							"rank": required_rank,
@@ -3884,27 +3859,29 @@ func skill_rank_benefit_groups(character: Dictionary) -> Array:
 	return groups
 
 
+const ACTION_STEP_DICE := {
+	-5: "-d20",
+	-4: "-d12",
+	-3: "-d8",
+	-2: "-d6",
+	-1: "-d4",
+	0: "+d0",
+	1: "+d4",
+	2: "+d6",
+	3: "+d8",
+	4: "+d12",
+	5: "+d20",
+	6: "+2d20",
+	7: "+3d20",
+}
+
+
 func action_step_die(step: int) -> String:
-	var step_dice := {
-		-5: "-d20",
-		-4: "-d12",
-		-3: "-d8",
-		-2: "-d6",
-		-1: "-d4",
-		0: "+d0",
-		1: "+d4",
-		2: "+d6",
-		3: "+d8",
-		4: "+d12",
-		5: "+d20",
-		6: "+2d20",
-		7: "+3d20",
-	}
 	if step < -5:
 		return "-d20" # Cap at -5
 	if step > 7:
 		return "+%dd20" % (step - 4) # Pattern continues: +8 is +4d20 etc.
-	return step_dice.get(step, "+d0")
+	return ACTION_STEP_DICE.get(step, "+d0")
 
 
 func skill_label(skill: Dictionary) -> String:
@@ -4353,21 +4330,7 @@ func psionic_armor_rows(character: Dictionary) -> Array:
 
 ## Available career packages for this character based on setting.
 func available_career_packages(character: Dictionary) -> Array:
-	var out: Array = []
-	var is_dm := is_dark_matter(character)
-	for pkg in career_packages:
-		if typeof(pkg) != TYPE_DICTIONARY:
-			continue
-		var s := String(pkg.get("setting", ""))
-		if is_dm:
-			# Dark Matter hero can choose Dark Matter packages or Core general packages
-			if s == "Dark Matter" or s == "Core":
-				out.append(pkg)
-		else:
-			# Non-Dark Matter heroes only see non-Dark Matter packages
-			if s != "Dark Matter":
-				out.append(pkg)
-	return out
+	return available_entries(character, career_packages)
 
 
 func get_career_package_by_id(package_id: String) -> Dictionary:
@@ -4480,7 +4443,7 @@ func requisition_check_score(character: Dictionary, options: Dictionary = {}) ->
 	if bureaucracy.is_empty() or skill_rank(character, skill_id) <= 0:
 		var admin := get_skill_by_id(119) # Administration broad
 		if not admin.is_empty() and skill_rank(character, 119) > 0:
-			base_check = skill_score(character, bureaucracy)
+			base_check = skill_score(character, admin if bureaucracy.is_empty() else bureaucracy)
 		else:
 			base_check = feat_check_score(character, "WIL")
 	else:

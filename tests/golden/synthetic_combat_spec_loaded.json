@@ -262,7 +262,7 @@
 					"type": "LI/O"
 				},
 				{
-					"base_die": "-d4",
+					"base_die": "+d0",
 					"clip_size": "15",
 					"damage": "d4+1w/d6+1w/d4m",
 					"equipped": false,

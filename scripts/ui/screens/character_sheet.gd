@@ -126,6 +126,33 @@ func setup(ctx: SheetContext, store: CharacterStore) -> void:
 	_refresh_tab_badges()
 
 
+func _exit_tree() -> void:
+	if get_viewport() != null and get_viewport().size_changed.is_connected(_apply_scroll_mode):
+		get_viewport().size_changed.disconnect(_apply_scroll_mode)
+	for tab in _instances.values():
+		if tab != null and is_instance_valid(tab) and tab is SheetTab:
+			(tab as SheetTab).unbind()
+	if _ctx != null and _ctx.doc != null:
+		if _ctx.doc.changed.is_connected(_on_document_changed):
+			_ctx.doc.changed.disconnect(_on_document_changed)
+		if _ctx.doc.dirty_changed.is_connected(_on_dirty_changed):
+			_ctx.doc.dirty_changed.disconnect(_on_dirty_changed)
+	if _ctx != null and _ctx.table != null:
+		for sig_pair in [
+			[_ctx.table.check_arrived, _on_table_check_arrived],
+			[_ctx.table.attack_arrived, _on_table_attack_arrived],
+			[_ctx.table.attack_resolved, _on_table_attack_resolved],
+			[_ctx.table.ap_applied, _on_table_ap_applied],
+			[_ctx.table.scene_ended, _on_table_scene_ended],
+			[_ctx.table.trouble, _on_table_trouble],
+			[_ctx.table.round_changed, _on_table_round_changed],
+			[_ctx.table.action_check_wanted, _on_table_action_check_wanted],
+			[_ctx.table.changed, _on_table_changed],
+		]:
+			if (sig_pair[0] as Signal).is_connected(sig_pair[1]):
+				(sig_pair[0] as Signal).disconnect(sig_pair[1])
+
+
 ## Which tab is showing, so a rebuild can put you back on it.
 func active_tab_id() -> String:
 	return _active_id
@@ -1034,11 +1061,30 @@ func _taller_than_the_window() -> bool:
 
 
 ## Whether a registry entry applies to the current character.
+## Uses lightweight predicates instead of instantiating and freeing 11 scenes on every edit.
 func _is_available(definition: Dictionary) -> bool:
-	var probe = definition["scene"].instantiate()
-	var applies: bool = probe.is_available_for(_ctx) if probe is SheetTab else true
-	probe.free()
-	return applies
+	var id := String(definition.get("id", ""))
+	if _instances.has(id) and is_instance_valid(_instances[id]):
+		return (_instances[id] as SheetTab).is_available_for(_ctx)
+	match id:
+		"mutations":
+			if _ctx == null or _ctx.doc == null or _ctx.rules == null:
+				return false
+			return _ctx.rules.mutations.mutations_enabled(_ctx.doc.raw())
+		"psionics":
+			if _ctx == null or _ctx.doc == null or _ctx.rules == null:
+				return false
+			var raw: Dictionary = _ctx.doc.raw()
+			var rules: AlternityRules = _ctx.rules
+			return (
+				rules.is_psionic_character(raw)
+				or rules.optional_rule_enabled(raw, "psionic_talents")
+				or rules.is_perk_selected(raw, "superior_talent")
+				or rules.is_setting_available(raw, "Dark*Matter")
+			)
+		"table":
+			return _ctx != null and _ctx.table != null
+	return true
 
 
 func _definition_for(id: String) -> Dictionary:
@@ -1149,10 +1195,13 @@ func _on_dirty_changed(_is_dirty: bool) -> void:
 func _open_optional_rules() -> void:
 	if _ctx == null or _ctx.router == null:
 		return
+	if _ctx.table != null:
+		_ctx.table.apply_campaign_rules()
 	var changed = await _ctx.router.push(OPTIONAL_RULES_ROUTE, {
 		"palette": _ctx.palette,
 		"rules": _ctx.rules,
 		"character": _ctx.doc.raw(),
+		"table_locked": _ctx.table != null,
 	})
 	if not is_instance_valid(self) or typeof(changed) != TYPE_DICTIONARY or changed.is_empty():
 		return
@@ -1161,6 +1210,8 @@ func _open_optional_rules() -> void:
 	# whole catalogs, so this invalidates the whole sheet rather than one section.
 	var rules: AlternityRules = _ctx.rules
 	var rule_changes: Dictionary = changed.get("rules", {})
+	if _ctx.table != null:
+		rule_changes = {}
 	var supplement_changes: Dictionary = changed.get("supplements", {})
 	_ctx.doc.apply(CharacterDoc.ALL, func(c):
 		for rule_id in rule_changes:

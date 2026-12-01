@@ -31,6 +31,7 @@ var _attacker_field: LineEdit
 var _score_stepper: NumberStepper
 var _manual_stepper: NumberStepper
 var _weapon_label: Label
+var _weapon_search: SearchField
 var _weapon_list: VBoxContainer
 var _picker: VBoxContainer
 var _change_button: Button
@@ -144,7 +145,9 @@ func _build_attacker(parent: Container) -> void:
 		_attacker_id = String(picker.get_item_metadata(index))
 		if not _attacker_id.is_empty():
 			_attacker_field.text = String(_npcs[_attacker_id].get("hero_name", "NPC"))
-		_update_npc_score())
+		_update_npc_score()
+		if _weapon_search != null:
+			_refresh_weapons(_weapon_search.text()))
 	section.add_child(picker)
 	_attacker_field = LineEdit.new()
 	_attacker_field.name = "AttackerField"
@@ -215,6 +218,7 @@ func _build_weapon(parent: Container) -> void:
 
 	var search := SearchField.new()
 	search.name = "WeaponSearch"
+	_weapon_search = search
 	_picker.add_child(search)
 	search.setup(_palette, "Search weapons")
 	search.query_changed.connect(_refresh_weapons)

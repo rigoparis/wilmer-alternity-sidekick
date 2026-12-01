@@ -284,4 +284,4 @@ func record_applied_attack(attack_id: String) -> void:
 	if not list.has(attack_id):
 		list.append(attack_id)
 		_data["applied_attacks"] = list
-		_dirty = true
+		_set_dirty(true)

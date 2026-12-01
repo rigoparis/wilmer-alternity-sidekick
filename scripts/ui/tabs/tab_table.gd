@@ -18,16 +18,10 @@ var _inside_encounter := false
 ## possible answer.
 ##
 
-## Only offered when this device is actually at a table.
-const CAMPAIGN_SECTION := &"meta"
 const SKILL_PICK_ROUTE := preload("res://scenes/ui/routes/skill_pick_route.tscn")
 
 ## Acrobatics - Dodge. Usable untrained, so there is always something to roll.
-const SKILL_DODGE := 21
-
-## What a character parries with: whatever they are holding, or their hands. The
-## better of the two is offered, which is what a player would pick anyway.
-const PARRY_SKILLS := [11, 15]
+const SKILL_DODGE := AlternityRulesCombat.SKILL_DODGE
 
 var _status: Label
 var _checks_body: VBoxContainer
@@ -37,12 +31,29 @@ var _private_toggle: CheckBox
 var _feed_list: VBoxContainer
 var _feed_empty: Label
 var _last_award: String = ""
+var _roster_body: VBoxContainer
 
 
 func watched_sections() -> Array:
-	# The header shows achievement points, which the GM can change from the far
-	# end of a network. Everything else here is table state, not character state.
-	return [CharacterDoc.ACHIEVEMENTS, CharacterDoc.META]
+	return [CharacterDoc.ACHIEVEMENTS, CharacterDoc.META, CharacterDoc.DAMAGE, CharacterDoc.EQUIPMENT, CharacterDoc.SKILLS, CharacterDoc.FX]
+
+
+func unbind() -> void:
+	if ctx != null and ctx.table != null:
+		var table: TableSession = ctx.table
+		for sig_pair in [
+			[table.changed, _on_table_changed],
+			[table.ap_applied, _on_ap_applied],
+			[table.scene_ended, _on_scene_ended],
+			[table.trouble, _on_trouble],
+			[table.round_changed, _on_round_changed],
+			[table.action_check_wanted, _on_action_check_wanted],
+			[table.attack_arrived, _on_attack_arrived],
+			[table.check_arrived, _on_check_arrived],
+		]:
+			if (sig_pair[0] as Signal).is_connected(sig_pair[1]):
+				(sig_pair[0] as Signal).disconnect(sig_pair[1])
+	super.unbind()
 
 
 ## Absent unless there is a table to show. A tab that renders "not connected" is
@@ -70,6 +81,11 @@ func build(container: Container) -> void:
 		table.check_arrived.connect(_on_check_arrived)
 
 	_build_status(container, table)
+	var roster := Widgets.section(container, "Characters at the table", ctx.palette)
+	_roster_body = VBoxContainer.new()
+	_roster_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	roster.add_child(_roster_body)
+	_render_roster()
 	_build_called_checks(container, table)
 	_build_combat(container, table)
 	_build_chat(container, table)
@@ -492,22 +508,9 @@ func _can_defend(attack: CombatAttack) -> bool:
 
 ## What this character parries with: the better of what they hold and their hands.
 func _parry_skill() -> Dictionary:
-	if ctx == null or ctx.doc == null:
+	if ctx == null or ctx.doc == null or ctx.rules == null:
 		return {}
-	var best: Dictionary = {}
-	var best_score := -1
-	for skill_id in PARRY_SKILLS:
-		var skill: Dictionary = ctx.rules.get_skill_by_id(skill_id)
-		if skill.is_empty():
-			continue
-		var score: Dictionary = ctx.rules.skill_score(ctx.doc.raw(), skill)
-		if not bool(score.get("usable", false)):
-			continue
-		var ordinary := AlternityNum.as_int(score.get("ordinary", 0))
-		if ordinary > best_score:
-			best_score = ordinary
-			best = skill
-	return best
+	return ctx.rules.combat.parry_skill_for(ctx.doc.raw())
 
 
 ## Turn one attack aside, or fail to.
@@ -808,7 +811,9 @@ func _render_feed(table: TableSession) -> void:
 		_feed_list.add_child(row)
 		if String(event.get("kind", "")) in [CampaignSession.EVENT_ROLL, CampaignSession.EVENT_ATTACK, CampaignSession.EVENT_CHECK]:
 			var details := Button.new()
-			details.text = "Open breakdown"
+			details.text = "Dice"
+			details.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+			details.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 			details.custom_minimum_size.y = 36
 			details.pressed.connect(func():
 				ctx.router.push(preload("res://scenes/ui/routes/roll_detail_route.tscn"), {
@@ -824,9 +829,56 @@ func _on_table_changed() -> void:
 	# Only the parts that move. A full rebuild would take the cursor out of the
 	# message box every time anybody at the table said anything.
 	_render_feed(ctx.table)
+	_render_roster()
 	_render_called_checks(ctx.table)
 	if _status != null and is_instance_valid(_status):
 		_status.text = _status_text(ctx.table)
+
+
+func _render_roster() -> void:
+	if not is_instance_valid(_roster_body):
+		return
+	for child in _roster_body.get_children():
+		_roster_body.remove_child(child)
+		child.queue_free()
+	if ctx.table.transport == null:
+		return
+	for seat in ctx.table.transport.table_seats():
+		var hero := String(seat.get("character_name", ""))
+		if hero.is_empty():
+			continue
+		var id := String(seat.get("player_id", ""))
+		var card := Widgets.section(_roster_body, hero, ctx.palette)
+		Widgets.muted_text(card, String(seat.get("player_name", "")), ctx.palette, Widgets.FONT_CAPTION)
+		var cast := _small_button("Cast on " + hero, _cast_on.bind(id))
+		cast.name = "CastOn_" + id
+		cast.disabled = not ctx.can_roll() or not ctx.table.is_connected_to_table()
+		card.add_child(cast)
+	layout_changed.emit()
+
+
+func _cast_on(target_id: String) -> void:
+	var entries: Array = []
+	for power_name in ctx.rules.fx_specialty_skills_by_name:
+		var power: Dictionary = ctx.rules.fx.get_specialty_skill(String(power_name))
+		if String(power.get("name", "")) != String(power_name) or not FxEffects.can_target_ally(String(power_name)):
+			continue
+		if not ctx.rules.is_entry_available(ctx.doc.raw(), power):
+			continue
+		if FxEffects.target_limit(String(power_name), ctx.rules.fx.fx_skill_rank(ctx.doc.raw(), String(power_name))) <= 0:
+			continue
+		var score := ctx.rules.fx.fx_skill_score(ctx.doc.raw(), String(power_name))
+		if not bool(score.get("usable", false)):
+			continue
+		entries.append({"id": power_name, "name": power_name, "summary": power.get("description", "")})
+	var choice = await ctx.router.push(preload("res://scenes/ui/routes/catalog_route.tscn"), {
+		"palette": ctx.palette, "title": "Choose one power to cast", "entries": entries, "single_select": true,
+		"budget_fn": func(_ids: Array): return "Choose one power. Its casting screen lets you select recipients."})
+	if not is_instance_valid(self) or not choice is Array or choice.size() != 1:
+		return
+	await ctx.checks.run(ctx.doc, ctx.rules.fx.get_specialty_skill(String(choice[0])), target_id)
+	if is_instance_valid(self):
+		save_requested.emit()
 
 
 func _on_check_arrived(_check: SkillCheck) -> void:

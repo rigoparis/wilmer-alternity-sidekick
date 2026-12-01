@@ -151,46 +151,28 @@ func remember_attack_applied(
 	player_id: String = ""
 ) -> void:
 	var attack_id := String(attack.get("attack_id", ""))
-	if campaign_id.is_empty() or attack_id.is_empty():
-		return
-	var campaign = _attack_progress.get(campaign_id, {})
-	if typeof(campaign) != TYPE_DICTIONARY:
-		campaign = {}
-	var progress = campaign.get(attack_id, {})
-	if typeof(progress) != TYPE_DICTIONARY:
-		progress = {}
-	progress["applied"] = true
-	progress["attack"] = attack.duplicate(true)
-	progress["absorbed"] = absorbed
-	progress["outcome"] = outcome.duplicate(true)
-	progress["parried"] = parried
-	if not character_key.is_empty():
-		progress["character_key"] = character_key
-	if not player_id.is_empty():
-		progress["player_id"] = player_id
-	if not progress.has("resolved"):
-		progress["resolved"] = {}
-	if not progress.has("committed"):
-		progress["committed"] = false
-	campaign[attack_id] = progress
-	_attack_progress[campaign_id] = campaign
-	_save()
+	_upsert_attack_progress(campaign_id, attack_id, func(progress: Dictionary):
+		progress["applied"] = true
+		progress["attack"] = attack.duplicate(true)
+		progress["absorbed"] = absorbed
+		progress["outcome"] = outcome.duplicate(true)
+		progress["parried"] = parried
+		if not character_key.is_empty():
+			progress["character_key"] = character_key
+		if not player_id.is_empty():
+			progress["player_id"] = player_id
+		if not progress.has("resolved"):
+			progress["resolved"] = {}
+		if not progress.has("committed"):
+			progress["committed"] = false
+	)
 
 
 func remember_attack_resolved(campaign_id: String, attack: Dictionary) -> void:
 	var attack_id := String(attack.get("attack_id", ""))
-	if campaign_id.is_empty() or attack_id.is_empty():
-		return
-	var campaign = _attack_progress.get(campaign_id, {})
-	if typeof(campaign) != TYPE_DICTIONARY:
-		campaign = {}
-	var progress = campaign.get(attack_id, {})
-	if typeof(progress) != TYPE_DICTIONARY:
-		progress = {}
-	progress["resolved"] = attack.duplicate(true)
-	campaign[attack_id] = progress
-	_attack_progress[campaign_id] = campaign
-	_save()
+	_upsert_attack_progress(campaign_id, attack_id, func(progress: Dictionary):
+		progress["resolved"] = attack.duplicate(true)
+	)
 
 
 func attack_progress(campaign_id: String, attack_id: String) -> Dictionary:
@@ -206,22 +188,19 @@ func has_attack_applied(campaign_id: String, attack_id: String) -> bool:
 	return bool(progress.get("applied", false))
 
 
-func remember_attack_committed(campaign_id: String, attack_id: String) -> void:
-	if campaign_id.is_empty() or attack_id.is_empty():
-		return
-	var campaign = _attack_progress.get(campaign_id, {})
-	if typeof(campaign) != TYPE_DICTIONARY:
-		campaign = {}
-	var progress = campaign.get(attack_id, {})
-	if typeof(progress) != TYPE_DICTIONARY:
-		progress = {}
-	progress["committed"] = true
-	campaign[attack_id] = progress
-	_attack_progress[campaign_id] = campaign
-	_save()
+func remember_attack_committed(campaign_id: String, attack_id: String, persist: bool = true) -> void:
+	_upsert_attack_progress(campaign_id, attack_id, func(progress: Dictionary):
+		progress["committed"] = true
+	, persist)
 
 
 func remember_attack_cancelled(campaign_id: String, attack_id: String) -> void:
+	_upsert_attack_progress(campaign_id, attack_id, func(progress: Dictionary):
+		progress["cancelled"] = true
+	)
+
+
+func _upsert_attack_progress(campaign_id: String, attack_id: String, mutate: Callable, persist: bool = true) -> void:
 	if campaign_id.is_empty() or attack_id.is_empty():
 		return
 	var campaign = _attack_progress.get(campaign_id, {})
@@ -230,10 +209,11 @@ func remember_attack_cancelled(campaign_id: String, attack_id: String) -> void:
 	var progress = campaign.get(attack_id, {})
 	if typeof(progress) != TYPE_DICTIONARY:
 		progress = {}
-	progress["cancelled"] = true
+	mutate.call(progress)
 	campaign[attack_id] = progress
 	_attack_progress[campaign_id] = campaign
-	_save()
+	if persist:
+		_save()
 
 
 func is_attack_cancelled(campaign_id: String, attack_id: String) -> bool:
@@ -296,8 +276,9 @@ func reconcile_attacks(campaign_id: String, pending_attack_ids: Array) -> void:
 	for attack_id in campaign.keys():
 		var progress = campaign.get(attack_id, {})
 		if typeof(progress) == TYPE_DICTIONARY:
-			# A staged attack that has not been committed must NEVER be wiped by reconciliation!
-			if bool(progress.get("applied", false)) and not bool(progress.get("committed", false)):
+			# A staged attack that has not been committed (and was not cancelled)
+			# must NEVER be wiped by reconciliation.
+			if bool(progress.get("applied", false)) and not bool(progress.get("committed", false)) and not bool(progress.get("cancelled", false)):
 				continue
 		if not pending_attack_ids.has(String(attack_id)):
 			campaign.erase(attack_id)
@@ -336,13 +317,18 @@ func remember(campaign_id: String, player_id: String, last_seq: int = 0, campaig
 ##
 ## The number handed back to join() next time, which is what limits a reconnect
 ## replay to the gap instead of the whole campaign.
-func note_seq(campaign_id: String, seq: int) -> void:
+func note_seq(campaign_id: String, seq: int, persist: bool = true) -> void:
 	var known = _campaigns.get(campaign_id, null)
 	if typeof(known) != TYPE_DICTIONARY:
 		return
 	if seq <= AlternityNum.as_int(known.get("last_seq", 0)):
 		return
 	known["last_seq"] = seq
+	if persist:
+		_save()
+
+
+func flush() -> void:
 	_save()
 
 
@@ -368,13 +354,7 @@ func forget(campaign_id: String) -> bool:
 # --- Persistence -----------------------------------------------------------
 
 func _load() -> void:
-	var file := FileAccess.open(_path(), FileAccess.READ)
-	if file == null:
-		return
-	var json := JSON.new()
-	if json.parse(file.get_as_text()) != OK:
-		return
-	var data = json.get_data()
+	var data = JsonUtil.read_file(_path())
 	if typeof(data) != TYPE_DICTIONARY:
 		return
 	_player_name = String(data.get("player_name", ""))

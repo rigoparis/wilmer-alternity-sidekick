@@ -258,6 +258,9 @@ func _route_specs(doc) -> Array:
 			"palette": palette, "title": "Skills", "entries": entries}},
 		{"name": "optional rules", "scene": load("res://scenes/ui/routes/optional_rules_route.tscn"), "props": {
 			"palette": palette, "rules": rules, "character": raw, "confirm_text": "Done"}},
+		{"name": "FX casting", "scene": load("res://scenes/ui/routes/fx_cast_route.tscn"), "props": {
+			"palette": palette, "rules": rules, "character": raw, "skill": rules.fx.get_specialty_skill("Fortitude"),
+			"targets": [{"id": "p1", "name": "An exceptionally long character name for a recipient"}]}},
 		{"name": "theme", "scene": load("res://scenes/ui/routes/theme_route.tscn"), "props": {
 			"palette": palette, "service": _shell.get_node_or_null("/root/ThemeService")}},
 		{"name": "skill detail", "scene": load("res://scenes/ui/routes/skill_detail_route.tscn"), "props": {

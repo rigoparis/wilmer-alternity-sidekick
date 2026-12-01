@@ -151,11 +151,12 @@ static func bounds(term: Dictionary) -> Array:
 	var sign_val: int = AlternityNum.as_int(term.get("sign", 1), 1)
 
 	# A zero-sided die ("+d0") is a real notation meaning "no die".
-	var lowest := count + modifier if sides > 0 else modifier
-	var highest := (count * sides) + modifier if sides > 0 else modifier
-	if sign_val < 0:
-		return [-highest, -lowest]
-	return [lowest, highest]
+	# Matches RollResult.recompute_total(): (sign * dice_sum) + modifier.
+	var dice_min := count if sides > 0 else 0
+	var dice_max := (count * sides) if sides > 0 else 0
+	var a := (sign_val * dice_min) + modifier
+	var b := (sign_val * dice_max) + modifier
+	return [mini(a, b), maxi(a, b)]
 
 
 ## Render a parsed term back to notation. format(parse(x)) normalises spacing

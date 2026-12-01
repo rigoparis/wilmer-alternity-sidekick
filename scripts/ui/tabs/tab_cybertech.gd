@@ -19,8 +19,8 @@ const QUALITIES := ["ordinary", "good", "amazing"]
 
 func watched_sections() -> Array:
 	# Abilities are watched because cyber tolerance derives from Constitution,
-	# and species because Mechalus get +4.
-	return [CharacterDoc.CYBERTECH, CharacterDoc.ABILITIES, CharacterDoc.META]
+	# and species/supplements/optional rules gate availability.
+	return [CharacterDoc.CYBERTECH, CharacterDoc.ABILITIES, CharacterDoc.META, CharacterDoc.SUPPLEMENTS, CharacterDoc.OPTIONAL_RULES]
 
 
 func build(container: Container) -> void:
@@ -110,7 +110,7 @@ func _build_catalog(container: Container, doc: CharacterDoc, rules: AlternityRul
 		installed_ids[String(entry.get("item_id", ""))] = true
 
 	for item_value in rules.cybertech_catalog:
-		if typeof(item_value) != TYPE_DICTIONARY:
+		if typeof(item_value) != TYPE_DICTIONARY or not rules.is_entry_available(doc.raw(), item_value):
 			continue
 		_build_catalog_row(catalog, item_value, installed_ids, doc, rules, palette)
 

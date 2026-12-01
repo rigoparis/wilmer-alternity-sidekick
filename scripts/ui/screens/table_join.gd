@@ -207,6 +207,12 @@ func _join(address: String, port: int, campaign_id: String, campaign_name: Strin
 	_joining_name = campaign_name
 	_joining_campaign_id = campaign_id
 
+	if _transport != null:
+		if _transport.player_connected.is_connected(_on_welcomed):
+			_transport.player_connected.disconnect(_on_welcomed)
+		if _transport.transport_error.is_connected(_on_error):
+			_transport.transport_error.disconnect(_on_error)
+		_transport.leave()
 	_transport = EnetTransport.new()
 	_transport.player_connected.connect(_on_welcomed)
 	_transport.transport_error.connect(_on_error)

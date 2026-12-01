@@ -81,6 +81,11 @@ func _build() -> void:
 	scroll.add_child(column)
 
 	_build_connection(column)
+	var optional := Button.new()
+	optional.text = "Table optional rules"
+	optional.custom_minimum_size.y = 42
+	optional.pressed.connect(func(): close({"action": "optional_rules"}))
+	column.add_child(optional)
 	_build_seats(column)
 	_build_leaving(column)
 

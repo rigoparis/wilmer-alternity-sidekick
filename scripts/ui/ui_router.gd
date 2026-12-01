@@ -67,36 +67,16 @@ func is_presenting() -> bool:
 ## after awaiting if they may be freed in the meantime -- awaiting a signal from
 ## a node that is freed mid-await is the standard Godot footgun.
 func push(scene: PackedScene, props: Dictionary = {}, presentation: int = Presentation.AUTO) -> Variant:
-	if _host == null:
-		push_error("UiRouter has no ModalHost; call set_host() first")
+	var route := present_modal(scene, props, presentation)
+	if route == null:
 		return null
-	if scene == null:
-		push_error("UiRouter.push called with a null scene")
-		return null
-
-	var route := scene.instantiate()
-	if not (route is RouteScene):
-		push_error("UiRouter.push expects a RouteScene, got %s" % route.get_class())
-		route.free()
-		return null
-
-	route.configure(props)
-
-	var resolved := presentation
-	if resolved == Presentation.AUTO:
-		resolved = route.preferred_presentation()
-	if resolved == Presentation.AUTO:
-		resolved = Presentation.PAGE
-
-	_host.present(route, resolved)
-	stack_changed.emit(depth())
 
 	var result: Variant = await route.closed
 
 	# The route may already be gone if the whole stack was cleared underneath
-	# it; dismiss_top is a no-op on an empty stack, so this stays safe.
-	if _host.top_route() == route:
-		_host.dismiss_top()
+	# it; dismiss() is a no-op if already removed, so this stays safe.
+	if _host != null:
+		_host.dismiss(route)
 	stack_changed.emit(depth())
 	return result
 
@@ -133,9 +113,7 @@ func present_modal(scene: PackedScene, props: Dictionary = {}, presentation: int
 func dismiss_modal(route: RouteScene) -> void:
 	if route == null or _host == null:
 		return
-	if _host.top_route() == route:
-		_host.dismiss_top()
-	elif is_instance_valid(route):
+	if not _host.dismiss(route) and is_instance_valid(route):
 		route.queue_free()
 	stack_changed.emit(depth())
 
@@ -150,8 +128,12 @@ func pop(result: Variant = null) -> bool:
 	var route := _host.top_route()
 	if route == null:
 		return false
-	# close() drives the awaiting push() to finish, which performs the dismissal.
+	# close() drives any awaiting push() to finish; if the route was opened via
+	# present_modal() with no waiter, dismiss it here so the stack still unwinds.
 	route.close(result)
+	if _host.top_route() == route:
+		_host.dismiss(route)
+		stack_changed.emit(depth())
 	return true
 
 
@@ -161,8 +143,12 @@ func pop_all() -> void:
 		return
 	var guard := 0
 	while _host.top_route() != null and guard < 64:
-		_host.top_route().close(null)
+		var route := _host.top_route()
+		route.close(null)
+		if _host.top_route() == route:
+			_host.dismiss(route)
 		guard += 1
+	stack_changed.emit(depth())
 
 
 ## Handle a hardware back request. Returns true if it was consumed.

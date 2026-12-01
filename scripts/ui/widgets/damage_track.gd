@@ -28,8 +28,11 @@ var _boxes: HFlowContainer
 var _used: int = 0
 var _total: int = 0
 var _marker_index: int = -1
+var _rendered_marker_index: int = -2
 var _marker_tooltip: String = ""
 var _marker_node: Control = null
+var _filled_style: StyleBoxFlat
+var _empty_style: StyleBoxFlat
 
 
 func setup(
@@ -45,6 +48,8 @@ func setup(
 	_total = total
 	_marker_index = marker_index
 	_marker_tooltip = marker_tooltip
+	_filled_style = Widgets.flat_style(_palette.warning, _palette.warning, 4)
+	_empty_style = Widgets.flat_style(_palette.surface_soft, _palette.border, 4)
 	add_theme_constant_override("separation", Widgets.GAP_TIGHT)
 
 	var header := HBoxContainer.new()
@@ -54,6 +59,8 @@ func setup(
 	var name_label := Label.new()
 	name_label.text = title
 	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	name_label.custom_minimum_size = Vector2(1, 0)
 	name_label.add_theme_color_override("font_color", palette.text)
 	name_label.add_theme_font_size_override("font_size", Widgets.FONT_DETAIL)
 	header.add_child(name_label)
@@ -109,7 +116,7 @@ func _render() -> void:
 			return
 
 		for child in _boxes.get_children():
-			child.hide()
+			_boxes.remove_child(child)
 			child.queue_free()
 
 		var bar := ProgressBar.new()
@@ -130,9 +137,10 @@ func _render() -> void:
 
 	var has_marker := _total <= MAX_BOXES and _marker_index > 0 and _marker_index < _total
 	var expected_count := _total + (1 if has_marker else 0)
+	var effective_marker := _marker_index if has_marker else -1
 
 	# Fast path: update existing box buttons in place without destroying and re-instantiating.
-	if _boxes.get_child_count() == expected_count:
+	if _boxes.get_child_count() == expected_count and _rendered_marker_index == effective_marker:
 		var can_reuse := true
 		for child in _boxes.get_children():
 			if not (child is Button or child == _marker_node):
@@ -148,8 +156,9 @@ func _render() -> void:
 			return
 
 	_marker_node = null
+	_rendered_marker_index = effective_marker
 	for child in _boxes.get_children():
-		child.hide()
+		_boxes.remove_child(child)
 		child.queue_free()
 
 	for index in range(_total):
@@ -161,10 +170,9 @@ func _render() -> void:
 
 
 func _apply_box_style(box: Button, filled: bool) -> void:
-	var fill := _palette.warning if filled else _palette.surface_soft
-	var edge := _palette.warning if filled else _palette.border
+	var style := _filled_style if filled else _empty_style
 	for state in ["normal", "hover", "pressed", "focus", "disabled"]:
-		box.add_theme_stylebox_override(state, Widgets.flat_style(fill, edge, 4))
+		box.add_theme_stylebox_override(state, style)
 
 
 func _make_marker() -> Control:

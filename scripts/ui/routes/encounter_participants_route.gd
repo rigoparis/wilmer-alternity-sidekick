@@ -71,14 +71,7 @@ func configure(props: Dictionary) -> void:
 	cancel.pressed.connect(func(): close())
 	box.add_child(cancel)
 	_update_confirm()
-	_touch_pass(box)
 
 func _update_confirm() -> void:
 	if _confirm != null:
 		_confirm.disabled = not _selected.values().has(true)
-
-func _touch_pass(node: Node) -> void:
-	if node is Control:
-		node.mouse_filter = Control.MOUSE_FILTER_PASS
-	for child in node.get_children():
-		_touch_pass(child)

@@ -209,10 +209,26 @@ func remove_seat(player_id: String) -> bool:
 					pending_check_requests.remove_at(request_i)
 			for check_id in pending_called_checks.keys():
 				resolve_called_check(String(check_id), player_id)
+			var removed_attack_ids: Array = []
 			for attack_id in pending_attacks.keys():
 				var pending = pending_attacks[attack_id]
 				if typeof(pending) == TYPE_DICTIONARY and String(pending.get("target_player_id", "")) == player_id:
+					removed_attack_ids.append(String(attack_id))
 					pending_attacks.erase(attack_id)
+			if not closing_state.is_empty():
+				var expected = closing_state.get("expected_player_attacks", {})
+				if typeof(expected) == TYPE_DICTIONARY and expected.has(player_id):
+					var player_aids = expected.get(player_id, [])
+					if typeof(player_aids) == TYPE_ARRAY:
+						for aid in player_aids:
+							removed_attack_ids.append(String(aid))
+					expected.erase(player_id)
+					closing_state["expected_player_attacks"] = expected
+				var closing_pending = closing_state.get("pending_attack_ids", [])
+				if typeof(closing_pending) == TYPE_ARRAY:
+					for aid in removed_attack_ids:
+						closing_pending.erase(aid)
+					closing_state["pending_attack_ids"] = closing_pending
 			return true
 	return false
 
@@ -230,7 +246,26 @@ func public_seats() -> Array:
 			"portrait": String(char_data.get("portrait", "")),
 			"is_gm": bool(s.get("is_gm", false)),
 		})
+	# NPCs are public only once the GM has placed them in the encounter.
+	var combatants = active_round.get("combatants", [])
+	if typeof(combatants) == TYPE_ARRAY:
+		for combatant in combatants:
+			if typeof(combatant) != TYPE_DICTIONARY:
+				continue
+			var id := String(combatant.get("id", ""))
+			if npcs.has(id):
+				list.append({"player_id": id, "player_name": "GM", "character_name": String(npcs[id].get("hero_name", "NPC")), "is_gm": false})
 	return list
+
+
+func _is_npc_in_active_round(npc_id: String) -> bool:
+	var combatants = active_round.get("combatants", [])
+	if typeof(combatants) != TYPE_ARRAY:
+		return false
+	for entry in combatants:
+		if typeof(entry) == TYPE_DICTIONARY and String(entry.get("id", "")) == npc_id:
+			return true
+	return false
 
 
 ## Record that a known player is connected again.
@@ -561,11 +596,7 @@ func append_event(kind: String, player_id: String, payload: Dictionary) -> Dicti
 	payload = payload.duplicate(true)
 	if npcs.has(player_id):
 		payload["npc"] = true
-		var revealed := false
-		for entry in current_round().get("combatants", []):
-			if String(entry.get("id", "")) == player_id:
-				revealed = true
-		if not revealed:
+		if not _is_npc_in_active_round(player_id):
 			payload["gm_only"] = true
 	if String(payload.get("character_name", "")).strip_edges().is_empty():
 		var seat := seat_for(player_id)
@@ -887,6 +918,7 @@ func to_dict() -> Dictionary:
 		"campaign_id": campaign_id,
 		"display_name": display_name,
 		"created_at": created_at,
+		"last_seq": _last_seq,
 		"seats": seats.duplicate(true),
 		"npcs": npcs.duplicate(true),
 		"staged_npc_attacks": staged_npc_attacks.duplicate(true),
@@ -916,6 +948,7 @@ static func from_dict(data: Dictionary) -> CampaignSession:
 
 	var events_data = data.get("events", [])
 	session.adopt_events(events_data if typeof(events_data) == TYPE_ARRAY else [])
+	session.restore_last_seq(AlternityNum.as_int(data.get("last_seq", 0)))
 
 	var rules_data = data.get("optional_rules", {})
 	session.optional_rules = rules_data.duplicate(true) if typeof(rules_data) == TYPE_DICTIONARY else {}

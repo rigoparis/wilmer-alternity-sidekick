@@ -502,15 +502,22 @@ func _normalize_selected_achievements(character: Dictionary) -> void:
 		var achievement: Dictionary = _get_parent().get_achievement_by_id(achievement_id)
 		if achievement.is_empty():
 			continue
-		normalized.append({
-			"line_id": String(entry.get("line_id", _next_achievement_line_id_from_list(normalized))),
+		var existing_line_id := String(entry.get("line_id", ""))
+		var row := {
+			"line_id": existing_line_id if not existing_line_id.is_empty() else _next_achievement_line_id_from_list(normalized),
 			"achievement_id": achievement_id,
 			"cost": max(0, AlternityNum.as_int(entry.get("cost", achievement_purchase_cost(character, achievement, entry.get("target_value", 0))))),
 			"level": max(1, AlternityNum.as_int(entry.get("level", achievement_level_for_points(AlternityNum.as_int(character.get("achievement_points", 0)))))),
 			"target_id": String(entry.get("target_id", "")),
 			"target_value": max(0, AlternityNum.as_int(entry.get("target_value", 0))),
 			"notes": String(entry.get("notes", "")),
-		})
+		}
+		var ap_cost: int = maxi(0, AlternityNum.as_int(entry.get("ap_cost", 0)))
+		if ap_cost > 0:
+			row["ap_cost"] = ap_cost
+		if bool(entry.get("gm_given", false)):
+			row["gm_given"] = true
+		normalized.append(row)
 	character["selected_achievements"] = normalized
 
 func _next_achievement_line_id_from_list(selected: Array) -> String:

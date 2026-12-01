@@ -74,24 +74,32 @@ static func _phi() -> float:
 	return (1.0 + sqrt(5.0)) / 2.0
 
 
-## Build the shape for a die with `sides` faces.
+static var _shape_cache: Dictionary = {}
+
+
+## Build (or fetch from cache) the shape for a die with `sides` faces.
 ##
 ## Returns null for a number of sides this does not know how to make. The caller
 ## must handle that rather than assume: "d0" is real notation meaning no die at
 ## all, and the rules data contains it.
 static func for_sides(sides_wanted: int) -> DieShape:
+	if _shape_cache.has(sides_wanted):
+		return _shape_cache[sides_wanted]
+	var built: DieShape = null
 	match sides_wanted:
 		4:
-			return _tetrahedron()
+			built = _tetrahedron()
 		6:
-			return _cube()
+			built = _cube()
 		8:
-			return _octahedron()
+			built = _octahedron()
 		12:
-			return _dodecahedron()
+			built = _dodecahedron()
 		20:
-			return _icosahedron()
-	return null
+			built = _icosahedron()
+	if built != null:
+		_shape_cache[sides_wanted] = built
+	return built
 
 
 static func is_supported(sides_wanted: int) -> bool:

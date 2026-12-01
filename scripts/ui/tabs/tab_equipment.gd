@@ -23,8 +23,8 @@ var _req_outcome_degree: String = ""
 
 func watched_sections() -> Array:
 	# Abilities are watched because carrying capacity and Strength damage derive
-	# from them, and skills because armour operation reduces its penalties.
-	return [CharacterDoc.EQUIPMENT, CharacterDoc.ABILITIES, CharacterDoc.SKILLS]
+	# from them, skills for armour operation penalties, and meta for Dark*Matter requisition.
+	return [CharacterDoc.EQUIPMENT, CharacterDoc.ABILITIES, CharacterDoc.SKILLS, CharacterDoc.META]
 
 
 func build(container: Container) -> void:
@@ -152,6 +152,8 @@ func _build_requisition(container: Container) -> void:
 	roll_btn.pressed.connect(func():
 		if ctx.checks != null:
 			var rolled = await ctx.checks.run_requisition_check(ctx.doc, options)
+			if not is_instance_valid(self):
+				return
 			if rolled != null:
 				var degree: String = (rolled as SkillCheck).degree()
 				var outcome_key := degree.to_lower().replace(" ", "_")
@@ -159,12 +161,12 @@ func _build_requisition(container: Container) -> void:
 				_req_outcome_text = String(AlternityRulesConstants.REQUISITION_OUTCOMES.get(outcome_key, ""))
 				_rebuild()
 		else:
-			var d20 := randi_range(1, 20)
+			var rng := RngSource.new()
+			var d20: int = rng.roll(DiceNotation.parse("d20")).total
 			var sit := 0
-			if die_str.begins_with("+d") and die_str != "+d0":
-				sit = randi_range(1, int(die_str.substr(2)))
-			elif die_str.begins_with("-d"):
-				sit = -randi_range(1, int(die_str.substr(2)))
+			var sit_term := DiceNotation.parse(die_str)
+			if bool(sit_term.get("ok", false)) and AlternityNum.as_int(sit_term.get("sides", 0)) > 0:
+				sit = rng.roll(sit_term).total
 			var outcome := rules.resolve_requisition_check(raw, d20, sit, options)
 			_req_outcome_degree = String(outcome.get("degree", "Failure"))
 			_req_outcome_text = String(outcome.get("outcome_description", ""))

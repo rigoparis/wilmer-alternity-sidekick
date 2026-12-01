@@ -147,6 +147,7 @@ func _set_editing_skills(editing: bool) -> void:
 			_render_skills_panel_desktop(_selected_host)
 		else:
 			_render_skills_panel_mobile(_selected_host)
+		layout_changed.emit()
 
 
 func _render_skills_panel_desktop(host: Container) -> void:

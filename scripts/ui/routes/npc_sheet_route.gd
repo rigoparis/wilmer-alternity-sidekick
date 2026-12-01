@@ -57,4 +57,4 @@ class NpcChecks extends CheckRunner:
 		session.append_roll(npc_id, payload)
 		campaigns.save(session)
 		if transport != null:
-			transport._deliver(session.events.back())
+			transport.deliver_event(session.events.back())
