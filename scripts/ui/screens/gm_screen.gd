@@ -2431,7 +2431,7 @@ func _add_npc() -> void:
 
 func _open_npc(id: String) -> void:
 	await _router.push(preload("res://scenes/ui/routes/npc_sheet_route.tscn"), {
-		"session": _session, "store": _store, "npc_id": id,
+		"session": _session, "store": _store, "npc_id": id, "host": _host,
 		"rules": _rules, "router": _router, "palette": _palette, "transport": transport(),
 	})
 	if is_instance_valid(self):

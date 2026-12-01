@@ -31,6 +31,11 @@ var _transport: EnetTransport
 var _discovery: LanDiscovery
 var _hosting: bool = false
 
+## Live CharacterDoc instances currently open in an NPC sheet editor, keyed by
+## npc_id. Routing incoming FX/scene-end mutations through these docs keeps the
+## open editor and campaign storage on one authoritative state.
+var _active_npc_docs: Dictionary = {}
+
 
 func _init(
 	campaign_session: CampaignSession,
@@ -97,9 +102,41 @@ func stop_hosting() -> void:
 ## Stop hosting and sever transport signal connections to break RefCounted cycles.
 func dispose() -> void:
 	stop_hosting()
+	_active_npc_docs.clear()
 	if _transport != null:
 		_disconnect_transport(_transport)
 		_transport = null
+
+
+## Return the authoritative CharacterDoc for an NPC while its sheet is open.
+##
+## Creating or reusing a single live document per open NPC ensures incoming
+## healing/buffs and sheet edits mutate the same CharacterDoc instead of racing.
+func open_npc_doc(npc_id: String) -> CharacterDoc:
+	if _active_npc_docs.has(npc_id) and _active_npc_docs[npc_id] != null:
+		return _active_npc_docs[npc_id]
+	var data: Dictionary = session.npcs.get(npc_id, {}) if session != null else {}
+	var doc := CharacterDoc.from_dict(rules, data)
+	if not npc_id.is_empty():
+		_active_npc_docs[npc_id] = doc
+	return doc
+
+
+func register_npc_doc(npc_id: String, doc: CharacterDoc) -> void:
+	if npc_id.is_empty() or doc == null:
+		return
+	_active_npc_docs[npc_id] = doc
+
+
+func close_npc_doc(npc_id: String, doc: CharacterDoc = null) -> void:
+	if not _active_npc_docs.has(npc_id):
+		return
+	if doc == null or _active_npc_docs[npc_id] == doc:
+		_active_npc_docs.erase(npc_id)
+
+
+func active_npc_doc(npc_id: String) -> CharacterDoc:
+	return _active_npc_docs.get(npc_id, null)
 
 
 func is_hosting() -> bool:
@@ -208,9 +245,7 @@ func end_scene() -> void:
 	if session == null or rules == null:
 		return
 	for id in session.npcs:
-		var doc := CharacterDoc.from_dict(rules, session.npcs[id])
-		doc.apply([CharacterDoc.DAMAGE], func(c): return rules.combat.end_scene(c))
-		session.npcs[id] = doc.to_dict()
+		_mutate_npc(String(id), [CharacterDoc.DAMAGE], func(c): return rules.combat.end_scene(c))
 	session.append_event(CampaignSession.EVENT_SCENE_END, "", {
 		"text": "The scene ended. Stun clears and anybody it knocked out wakes up.",
 	})
@@ -233,13 +268,12 @@ func apply_incoming_event(event: Dictionary) -> Dictionary:
 			if typeof(effect) == TYPE_DICTIONARY:
 				var target := String(effect.get("target_player_id", ""))
 				if session.npcs.has(target):
-					var target_doc := CharacterDoc.from_dict(rules, session.npcs[target])
-					saved_state = target_doc.apply(
+					saved_state = _mutate_npc(
+						target,
 						CharacterDoc.ALL,
 						func(character): return FxEffects.apply(character, effect, rules)
 					)
-					session.npcs[target] = target_doc.to_dict()
-					roster_dirty = true
+					roster_dirty = saved_state
 		if kind == CampaignSession.EVENT_ROLL:
 			var payload = event.get("payload", {})
 			if typeof(payload) == TYPE_DICTIONARY:
@@ -255,6 +289,16 @@ func apply_incoming_event(event: Dictionary) -> Dictionary:
 			else:
 				store.flush_events(session)
 	return {"saved": saved_state, "roster_dirty": roster_dirty}
+
+
+func _mutate_npc(npc_id: String, sections: Array, mutator: Callable) -> bool:
+	if session == null or rules == null or not session.npcs.has(npc_id):
+		return false
+	var active: CharacterDoc = _active_npc_docs.get(npc_id, null)
+	var target_doc: CharacterDoc = active if active != null else CharacterDoc.from_dict(rules, session.npcs[npc_id])
+	var res: Variant = target_doc.apply(sections, mutator)
+	session.npcs[npc_id] = target_doc.to_dict()
+	return bool(res) if typeof(res) == TYPE_BOOL else true
 
 
 # --- Transport signal wiring -----------------------------------------------

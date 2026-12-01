@@ -10,6 +10,8 @@ func title() -> String:
 var _props: Dictionary = {}
 var _doc: CharacterDoc
 var _store: NpcCharacterStore
+var _host: GmHostSession
+var _npc_id: String = ""
 
 func configure(props: Dictionary) -> void:
 	_props = props
@@ -21,7 +23,10 @@ func _ready() -> void:
 		return
 	var id := String(props.get("npc_id", ""))
 	var rules: AlternityRules = props.get("rules")
-	var doc := CharacterDoc.from_dict(rules, session.npcs.get(id, {}))
+	var host: GmHostSession = props.get("host")
+	var doc: CharacterDoc = host.open_npc_doc(id) if host != null else CharacterDoc.from_dict(rules, session.npcs.get(id, {}))
+	_host = host
+	_npc_id = id
 	_doc = doc
 	var store := NpcCharacterStore.new(rules, session, props.get("store"), id)
 	_store = store
@@ -41,6 +46,12 @@ func _ready() -> void:
 
 func _on_doc_changed(_sections: PackedStringArray) -> void:
 	_store.save(_doc)
+
+func _exit_tree() -> void:
+	if _doc != null and _doc.changed.is_connected(_on_doc_changed):
+		_doc.changed.disconnect(_on_doc_changed)
+	if _host != null and not _npc_id.is_empty():
+		_host.close_npc_doc(_npc_id, _doc)
 
 class NpcChecks extends CheckRunner:
 	var session: CampaignSession

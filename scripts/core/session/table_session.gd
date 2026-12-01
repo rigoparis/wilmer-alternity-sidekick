@@ -205,7 +205,9 @@ func campaign_id() -> String:
 
 
 func _on_roster_changed() -> void:
-	_apply_campaign_rules()
+	var applied := _apply_campaign_rules()
+	if not applied.is_empty():
+		push_character()
 	changed.emit()
 
 
@@ -252,7 +254,10 @@ func commit(character_doc: CharacterDoc) -> Dictionary:
 
 
 func apply_campaign_rules() -> Dictionary:
-	return _apply_campaign_rules()
+	var applied := _apply_campaign_rules()
+	if not applied.is_empty():
+		push_character()
+	return applied
 
 
 func _apply_campaign_rules() -> Dictionary:

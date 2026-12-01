@@ -7,8 +7,11 @@ const RulesScript := preload("res://scripts/alternity_rules.gd")
 
 
 func _init() -> void:
-	begin("audit fixes")
+	begin_async("audit fixes")
+	_run.call_deferred()
 
+
+func _run() -> void:
 	var rules: AlternityRules = RulesScript.new()
 	rules.load_core_data()
 
@@ -27,6 +30,8 @@ func _init() -> void:
 	_test_table_event_formatter_gm_and_player()
 	_test_gm_host_session_headless_events_and_end_scene(rules)
 	_test_skill_view_helpers_and_thresholds(rules)
+	await _test_open_npc_sheet_preserves_incoming_cure_across_note_edit(rules)
+	_test_live_optional_rule_update_pushes_updated_snapshot(rules)
 
 	finish()
 
@@ -307,3 +312,106 @@ func _test_skill_view_helpers_and_thresholds(rules: AlternityRules) -> void:
 	var ed: Dictionary = rules.fx.get_specialty_skill("Energy drain")
 	check_false(SkillViewHelpers.format_fx_cost(rules, raw, ed, false).is_empty(), "format_fx_cost formats active power")
 	check_eq(SkillViewHelpers.format_fx_cost(rules, raw, {}, true), "-", "format_fx_cost returns dash for broad")
+
+
+func _test_open_npc_sheet_preserves_incoming_cure_across_note_edit(rules: AlternityRules) -> void:
+	var dir := "user://smoke_audit_npc_cure_%d/" % Time.get_ticks_usec()
+	var store := CampaignStore.new(dir)
+	var session := CampaignSession.new()
+	session.display_name = "Cure Test"
+	session.set_gm(session.add_seat("GM"))
+	var npc_doc := CharacterDoc.new(rules)
+	npc_doc.set_hero_name("Guard")
+	npc_doc.apply([CharacterDoc.DAMAGE], func(c): c["damage"]["wound"] = 3)
+	var npc_id := session.add_npc(npc_doc.to_dict())
+	store.save(session)
+
+	var host := GmHostSession.new(session, store, rules)
+	var route = preload("res://scenes/ui/routes/npc_sheet_route.tscn").instantiate()
+	route.configure({
+		"session": session,
+		"store": store,
+		"npc_id": npc_id,
+		"host": host,
+		"rules": rules,
+		"router": null,
+		"palette": ThemePalette.new(),
+		"transport": null,
+	})
+	root.add_child(route)
+	await process_frame
+	check_true(route._doc != null, "open NPC sheet created a live CharacterDoc")
+	check_eq(host.active_npc_doc(npc_id), route._doc, "open NPC sheet registers authoritative CharacterDoc with GmHostSession")
+
+	# Incoming Cure heals 3 wounds -> 0 while sheet is open.
+	var res := host.apply_incoming_event({
+		"kind": CampaignSession.EVENT_BUFF,
+		"player_id": "p1",
+		"payload": {
+			"skill_name": "Cure",
+			"target_player_id": npc_id,
+			"caster_name": "Medic",
+			"degree": "Good",
+			"rank": 1,
+			"cast_id": "cast_cure_1",
+		},
+	})
+	check_true(bool(res.get("saved", false)), "incoming Cure reports saved=true")
+	check_eq(AlternityNum.as_int(route._doc.raw().get("damage", {}).get("wound", -1)), 0, "open NPC sheet doc immediately reflects Cure (0 wounds)")
+	check_eq(AlternityNum.as_int(session.npcs[npc_id].get("damage", {}).get("wound", -1)), 0, "campaign NPC storage reflects Cure (0 wounds)")
+
+	# GM edits notes on the open sheet; saving must NOT revert wounds back to 3.
+	route._doc.set_notes("Patrols bay 4")
+	check_eq(AlternityNum.as_int(session.npcs[npc_id].get("damage", {}).get("wound", -1)), 0, "editing notes on open NPC sheet keeps healed wounds at 0")
+	check_eq(String(session.npcs[npc_id].get("notes", "")), "Patrols bay 4", "edited notes persisted to campaign NPC")
+
+	root.remove_child(route)
+	route.free()
+	check_true(host.active_npc_doc(npc_id) == null, "closing NPC sheet unregisters active CharacterDoc")
+	host.dispose()
+
+	var d := DirAccess.open(dir)
+	if d != null:
+		for f in d.get_files():
+			DirAccess.remove_absolute(dir + f)
+		DirAccess.remove_absolute(dir)
+
+
+class _MockRulesTransport extends EnetTransport:
+	var mock_rules: Dictionary = {}
+	var sent_snapshots: Array = []
+
+	func campaign_optional_rules() -> Dictionary:
+		return mock_rules.duplicate(true)
+
+	func send_character(snapshot: Dictionary) -> void:
+		sent_snapshots.append(snapshot.duplicate(true))
+
+
+func _test_live_optional_rule_update_pushes_updated_snapshot(rules: AlternityRules) -> void:
+	var transport := _MockRulesTransport.new()
+	var table := TableSession.new(transport, null, null, rules, "Live Rules")
+	var doc := CharacterDoc.new(rules)
+	doc.set_hero_name("Vance")
+	table.commit(doc)
+	check_eq(transport.sent_snapshots.size(), 1, "commit pushes initial snapshot")
+	check_false(
+		bool(transport.sent_snapshots[0].get("character", {}).get("optional_rules", {}).get("dazed", false)),
+		"initial GM snapshot has dazed disabled"
+	)
+
+	# GM enables Dazed live and broadcasts a roster update.
+	transport.mock_rules["dazed"] = true
+	transport.roster_changed.emit()
+	check_true(bool(doc.raw().get("optional_rules", {}).get("dazed", false)), "player doc adopts Dazed from roster update")
+	check_eq(transport.sent_snapshots.size(), 2, "live optional-rule change pushes updated snapshot to GM")
+	if transport.sent_snapshots.size() >= 2:
+		check_true(
+			bool(transport.sent_snapshots[1].get("character", {}).get("optional_rules", {}).get("dazed", false)),
+			"GM snapshot now has Dazed enabled"
+		)
+
+	# Subsequent roster update with no rule delta does not push redundantly.
+	transport.roster_changed.emit()
+	check_eq(transport.sent_snapshots.size(), 2, "unchanged roster update does not push redundant snapshot")
+	table.leave()
