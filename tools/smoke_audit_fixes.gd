@@ -24,6 +24,9 @@ func _init() -> void:
 	_test_adept_gets_fx_rank_benefits(rules)
 	_test_damage_track_repositions_marker()
 	_test_ui_router_dismisses_non_top_modal()
+	_test_table_event_formatter_gm_and_player()
+	_test_gm_host_session_headless_events_and_end_scene(rules)
+	_test_skill_view_helpers_and_thresholds(rules)
 
 	finish()
 
@@ -199,3 +202,108 @@ func _test_ui_router_dismisses_non_top_modal() -> void:
 	router.pop_all()
 	check_eq(router.depth(), 0, "pop_all unwinds present_modal routes too")
 	host.free()
+
+
+func _test_table_event_formatter_gm_and_player() -> void:
+	var names := {"p1": "Vance", "p2": "Lyra"}
+	var resolver := func(id: String) -> String: return String(names.get(id, "Someone"))
+	var whisper := {
+		"kind": CampaignSession.EVENT_CHAT,
+		"player_id": "p1",
+		"at": 0,
+		"payload": {"text": "watch the door", "to": "p2"},
+	}
+	var gm_line := TableEventFormatter.format_gm(whisper, "Vance", resolver)
+	var player_line := TableEventFormatter.format_player(whisper, "Vance", "Lyra", false)
+	check_true(gm_line.contains("(private to Lyra)"), "GM formatter formats whispered recipient")
+	check_true(player_line.contains("(private)"), "Player formatter marks private chat")
+
+	var buff_event := {
+		"kind": CampaignSession.EVENT_BUFF,
+		"player_id": "p1",
+		"at": 0,
+		"payload": {"caster_name": "Vance", "skill_name": "Blessing", "target_player_id": "p2", "degree": "Good"},
+	}
+	check_true(TableEventFormatter.format_gm(buff_event, "Vance", resolver).contains("Blessing"), "GM formatter describes EVENT_BUFF")
+	check_true(TableEventFormatter.format_player(buff_event, "Vance", "Lyra", false).contains("Blessing"), "Player formatter describes EVENT_BUFF")
+
+
+func _test_gm_host_session_headless_events_and_end_scene(rules: AlternityRules) -> void:
+	var dir := "user://smoke_audit_host_%d/" % Time.get_ticks_usec()
+	var store := CampaignStore.new(dir)
+	var session := CampaignSession.new()
+	session.display_name = "Audit Table"
+	session.set_gm(session.add_seat("GM"))
+	var npc_doc := CharacterDoc.new(rules)
+	npc_doc.set_hero_name("Drone")
+	npc_doc.apply([CharacterDoc.DAMAGE], func(c): c["damage"]["stun"] = 3)
+	var npc_id := session.add_npc(npc_doc.to_dict())
+
+	var host := GmHostSession.new(session, store, rules)
+	check_false(host.is_hosting(), "GmHostSession starts offline")
+
+	# Apply an incoming EVENT_BUFF targeting a campaign NPC headlessly.
+	var buff_res := host.apply_incoming_event({
+		"kind": CampaignSession.EVENT_BUFF,
+		"player_id": "p1",
+		"payload": {
+			"skill_name": "Blessing",
+			"target_player_id": npc_id,
+			"caster_name": "Vance",
+			"degree": "Ordinary",
+			"rank": 1,
+		},
+	})
+	check_true(bool(buff_res.get("roster_dirty", false)), "EVENT_BUFF on NPC marks roster dirty")
+	check_true(
+		(session.npcs[npc_id].get("active_fx_effects", {}) as Dictionary).has("Blessing"),
+		"GmHostSession applies FX buff to campaign NPC"
+	)
+
+	# End scene clears NPC stun and appends EVENT_SCENE_END.
+	host.end_scene()
+	check_eq(
+		AlternityNum.as_int(session.npcs[npc_id].get("damage", {}).get("stun", -1)),
+		0,
+		"GmHostSession.end_scene clears NPC stun"
+	)
+	check_eq(
+		String(session.events[session.events.size() - 1].get("kind", "")),
+		CampaignSession.EVENT_SCENE_END,
+		"GmHostSession.end_scene appends EVENT_SCENE_END"
+	)
+
+	host.send_chat("offline note")
+	check_eq(
+		String(session.events[session.events.size() - 1].get("kind", "")),
+		CampaignSession.EVENT_CHAT,
+		"GmHostSession.send_chat records chat offline"
+	)
+	host.dispose()
+
+	var d := DirAccess.open(dir)
+	if d != null:
+		for f in d.get_files():
+			DirAccess.remove_absolute(dir + f)
+		DirAccess.remove_absolute(dir)
+
+
+func _test_skill_view_helpers_and_thresholds(rules: AlternityRules) -> void:
+	var thresholds := AlternityRules.check_thresholds(15)
+	check_eq(thresholds, {"ordinary": 15, "good": 7, "amazing": 3}, "check_thresholds computes Alternity O/G/A")
+
+	var raw: Dictionary = rules.default_character()
+	rules.set_skill_rank(raw, 3, 1) # Athletics
+	rules.set_skill_rank(raw, 4, 2) # Climb
+	var selected := rules.selected_skills(raw)
+	var grouped := SkillViewHelpers.group_skills(selected, rules, raw, true)
+	check_true(grouped.get("groups", []).size() >= 1, "SkillViewHelpers.group_skills groups broads and specialties")
+
+	rules.fx.set_fx_talent(raw, true)
+	rules.fx.add_fx_skill(raw, "Necromancy")
+	rules.fx.add_fx_skill(raw, "Energy drain")
+	var fx_groups := SkillViewHelpers.group_fx_powers(rules.fx.selected_fx_skills(raw), rules)
+	check_eq(fx_groups.size(), 1, "SkillViewHelpers.group_fx_powers groups school and powers")
+	var ed: Dictionary = rules.fx.get_specialty_skill("Energy drain")
+	check_false(SkillViewHelpers.format_fx_cost(rules, raw, ed, false).is_empty(), "format_fx_cost formats active power")
+	check_eq(SkillViewHelpers.format_fx_cost(rules, raw, {}, true), "-", "format_fx_cost returns dash for broad")

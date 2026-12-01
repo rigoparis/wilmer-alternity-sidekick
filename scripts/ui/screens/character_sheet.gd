@@ -678,55 +678,13 @@ func notify_character_change(
 func _resolve_attack_from_banner(attack: CombatAttack) -> void:
 	if _ctx == null or _ctx.table == null or _ctx.checks == null or _ctx.doc == null:
 		return
-
-	attack.details["armor_rolls"] = []
-	var absorbed := 0
-	for layer in _ctx.rules.combat.armor_layers(_ctx.doc.raw(), attack.impact_type):
-		var rolled: int = await _ctx.checks.roll_notation(
-			String(layer.get("notation", "")),
-			"%s absorbs" % String(layer.get("name", "Armor"))
-		)
-		if not is_instance_valid(self):
-			return
-		if rolled < 0:
-			return
-		attack.details["armor_rolls"].append(_ctx.checks.last_notation.duplicate(true))
-		absorbed = maxi(absorbed, rolled)
-
-	var knockout: Dictionary = _ctx.table.knockout_check_for(attack)
-	var outcome: Dictionary = _ctx.table.apply_attack(attack, absorbed)
-
-	var down := false
-	if bool(knockout.get("required", false)) and not bool(outcome.get("negated", false)):
-		down = not await _survives_knockout(knockout)
-		if not is_instance_valid(self):
-			return
-
-	if bool(knockout.get("required", false)):
-		attack.details["knockout_check"] = _ctx.checks.last_check.duplicate(true)
-	_ctx.table.report_attack(attack, absorbed, outcome, down)
+	var res := await AttackResolutionRunner.resolve(attack, _ctx.doc, _ctx.table, _ctx.rules, _ctx.checks)
+	if not is_instance_valid(self) or not bool(res.get("completed", false)):
+		return
 	_save()
 	_refresh_header()
 	_refresh_incoming_banner()
 	_refresh_tab_badges()
-
-
-func _survives_knockout(knockout: Dictionary) -> bool:
-	if _ctx == null or _ctx.rules == null or _ctx.checks == null or _ctx.doc == null:
-		return true
-	var skill: Dictionary = _ctx.rules.get_skill_by_id(AlternityNum.as_int(knockout.get("skill_id", -1), -1))
-	if skill.is_empty():
-		return true
-	var check := SkillCheck.call_for(
-		_ctx.rules.skill_label(skill),
-		0,
-		String(knockout.get("reason", "")),
-		AlternityNum.as_int(knockout.get("skill_id", -1), -1)
-	)
-	var rolled = await _ctx.checks.run_called(check, _ctx.doc, skill)
-	if rolled == null:
-		return true
-	return (rolled as SkillCheck).is_success()
 
 
 func _refresh_tab_badges() -> void:

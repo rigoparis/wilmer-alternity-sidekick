@@ -62,11 +62,9 @@ var _rules
 var _router: UiRouter
 var _palette: ThemePalette
 
-## The table, when it is open. Null until the GM opens it from settings; the
-## screen is fully usable without one.
-var _transport: EnetTransport
-var _discovery: LanDiscovery
-var _hosting: bool = false
+## The host session owning ENet transport, LAN advertisement, and incoming host
+## event persistence. Created in setup(); stays closed until the GM opens it.
+var _host: GmHostSession
 var _presence_clock: float = 0.0
 
 ## Checks players are waiting on a ruling for, oldest first.
@@ -79,6 +77,7 @@ var _pending_checks: Array = []
 ## where it actually lives, so a screen rebuild picks it back up.
 var _fight: ActionRound
 var _closing_in_flight: bool = false
+var _advance_error: String = ""
 
 var _combat_body: VBoxContainer
 
@@ -116,6 +115,20 @@ func setup(
 	_rules = rules
 	_router = router
 	_palette = palette
+	if _host != null:
+		_host.dispose()
+	_host = GmHostSession.new(_session, _store, _rules)
+	_host.player_connected.connect(_on_player_connected)
+	_host.player_disconnected.connect(_on_player_disconnected)
+	_host.event_processed.connect(_on_host_event_processed)
+	_host.character_received.connect(_on_character_received)
+	_host.check_requested.connect(_on_check_requested)
+	_host.action_check_received.connect(_on_action_check_received)
+	_host.attack_resolved.connect(_on_attack_resolved)
+	_host.defence_declared.connect(_on_defence_declared)
+	_host.postpone_declared.connect(_on_postpone_declared)
+	_host.phase_committed_received.connect(_on_phase_committed_received)
+	_host.transport_error.connect(_on_transport_error)
 	_pending_checks.clear()
 	for stored_check in _session.check_requests():
 		if typeof(stored_check) == TYPE_DICTIONARY:
@@ -129,6 +142,10 @@ func setup(
 
 func session() -> CampaignSession:
 	return _session
+
+
+func host_session() -> GmHostSession:
+	return _host
 
 
 # --- Building --------------------------------------------------------------
@@ -281,7 +298,7 @@ func _render_combat_controls() -> void:
 				var target_name := _player_name(target_id)
 				var atk_dict: Dictionary = entry.get("attack", {})
 				var aid := String(atk_dict.get("attack_id", ""))
-				var is_conn := _transport != null and _transport.is_player_connected(target_id)
+				var is_conn := _host != null and _host.is_player_connected(target_id)
 				if is_conn:
 					var l := Widgets.muted_text(warn_box, "  * %s -- rolling defense / armor" % target_name, _palette, Widgets.FONT_DETAIL)
 					l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -308,7 +325,7 @@ func _render_combat_controls() -> void:
 		elif not prepared.is_empty():
 			for entry in prepared:
 				var target_id := String(entry.get("target_player_id", ""))
-				if _transport != null and not _transport.is_player_connected(target_id):
+				if _host != null and _host.transport() != null and not _host.is_player_connected(target_id):
 					has_offline_prepared = true
 					var l := Widgets.muted_text(
 						_combat_body,
@@ -328,10 +345,10 @@ func _render_combat_controls() -> void:
 			closing_label.custom_minimum_size = Vector2(1, 0)
 			_combat_body.add_child(closing_box)
 
-		if _status != null and _status.text.contains("Cannot advance"):
+		if not _advance_error.is_empty():
 			var err_box := VBoxContainer.new()
 			err_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			var err_label := Widgets.text(err_box, _status.text, _palette, Widgets.FONT_CAPTION, _palette.warning)
+			var err_label := Widgets.text(err_box, _advance_error, _palette, Widgets.FONT_CAPTION, _palette.warning)
 			err_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			err_label.custom_minimum_size = Vector2(1, 0)
 			_combat_body.add_child(err_box)
@@ -767,7 +784,7 @@ func _on_dismiss_attack_pressed(attack_id: String, target_player_id: String) -> 
 		return
 	if _session == null:
 		return
-	if _transport != null and _transport.is_player_connected(target_player_id):
+	if _host != null and _host.is_player_connected(target_player_id):
 		_status.text = "%s reconnected while confirmation was pending; cannot dismiss." % target_name
 		_status.add_theme_color_override("font_color", _palette.warning)
 		refresh()
@@ -779,8 +796,9 @@ func _on_dismiss_attack_pressed(attack_id: String, target_player_id: String) -> 
 		refresh()
 		return
 	if _session.dismiss_pending_attack(attack_id):
-		if _hosting and _transport != null:
-			_transport.send_cancel_attack(attack_id, target_player_id)
+		_advance_error = ""
+		if _host != null:
+			_host.send_cancel_attack(attack_id, target_player_id)
 		_session.append_event(CampaignSession.EVENT_NOTE, target_player_id, {
 			"text": "GM dismissed unresolved attack against %s (offline). Attacker action remains spent." % target_name,
 		})
@@ -806,11 +824,13 @@ func _on_advance_phase_pressed() -> void:
 
 	var unresolved := _session.unresolved_attacks_for_phase(target_round, target_phase)
 	if not unresolved.is_empty():
-		_status.text = "Cannot advance phase: unresolved attacks remain."
+		_advance_error = "Cannot advance phase: unresolved attacks remain."
+		_status.text = _advance_error
 		_status.add_theme_color_override("font_color", _palette.warning)
 		refresh()
 		return
 
+	_advance_error = ""
 	_closing_in_flight = true
 	var closing_info: Dictionary = {}
 	if _session.is_phase_closing():
@@ -825,13 +845,13 @@ func _on_advance_phase_pressed() -> void:
 
 	var op_id := String(closing_info.get("operation_id", ""))
 	var expected_ids: Array = closing_info.get("pending_attack_ids", []).duplicate()
-	if not expected_ids.is_empty() and (not _hosting or _transport == null):
+	if not expected_ids.is_empty() and (_host == null or not _host.is_hosting()):
 		_closing_in_flight = false
 		_status.text = "Host the table and reconnect participants before retrying phase closure."
 		refresh()
 		return
-	if not expected_ids.is_empty() and _hosting and _transport != null:
-		_transport.send_phase_commit(target_round, target_phase, op_id, expected_ids)
+	if not expected_ids.is_empty() and _host != null and _host.is_hosting():
+		_host.send_phase_commit(target_round, target_phase, op_id, expected_ids)
 		var wait_count := 0
 		while is_instance_valid(self) and not _session.is_closing_complete(op_id) and wait_count < 30:
 			await get_tree().create_timer(0.1).timeout
@@ -849,7 +869,8 @@ func _on_advance_phase_pressed() -> void:
 	var remaining_unresolved := _session.unresolved_attacks_for_phase(target_round, target_phase)
 	if not remaining_unresolved.is_empty():
 		_closing_in_flight = false
-		_status.text = "Cannot advance phase: unresolved attacks remain."
+		_advance_error = "Cannot advance phase: unresolved attacks remain."
+		_status.text = _advance_error
 		_status.add_theme_color_override("font_color", _palette.warning)
 		refresh()
 		return
@@ -874,6 +895,7 @@ func _on_advance_phase_pressed() -> void:
 func _on_next_round_pressed() -> void:
 	if _fight == null or not _fight.is_finished() or _closing_in_flight or _session.is_phase_closing():
 		return
+	_advance_error = ""
 	_commit_staged_npc_attacks()
 	_fight = _fight.next_round()
 	_publish_round()
@@ -884,12 +906,13 @@ func _on_end_combat_pressed() -> void:
 		_status.text = "Resolve pending attacks and finish phase closure before ending combat."
 		refresh()
 		return
+	_advance_error = ""
 	_commit_staged_npc_attacks()
 	_fight = null
 	_session.clear_round()
 	_store.save(_session)
-	if _hosting and _transport != null:
-		_transport.send_round({})
+	if _host != null:
+		_host.send_round({})
 	refresh()
 
 
@@ -911,15 +934,8 @@ func _end_scene_button() -> Button:
 ## should be replayed. Each device applies it to its own character; nothing here
 ## writes to a sheet.
 func _on_end_scene_pressed() -> void:
-	for id in _session.npcs:
-		var doc := CharacterDoc.from_dict(_rules, _session.npcs[id])
-		doc.apply([CharacterDoc.DAMAGE], func(c): return _rules.combat.end_scene(c))
-		_session.npcs[id] = doc.to_dict()
-	_session.append_event(CampaignSession.EVENT_SCENE_END, "", {
-		"text": "The scene ended. Stun clears and anybody it knocked out wakes up.",
-	})
-	_store.save(_session)
-	_broadcast_recent()
+	if _host != null:
+		_host.end_scene()
 	refresh()
 
 
@@ -1115,9 +1131,10 @@ func _roll_to_hit(declaration: Dictionary, steps: int) -> String:
 		String(declaration.get("attacker_name", "Character")),
 		String(declaration.get("weapon_name", "an attack")),
 	]
-	to_hit.ordinary = score
-	to_hit.good = int(floor(score / 2.0))
-	to_hit.amazing = int(floor(score / 4.0))
+	var thresholds := AlternityRules.check_thresholds(score)
+	to_hit.ordinary = AlternityNum.as_int(thresholds.get("ordinary", score))
+	to_hit.good = AlternityNum.as_int(thresholds.get("good", 0))
+	to_hit.amazing = AlternityNum.as_int(thresholds.get("amazing", 0))
 	to_hit.player_step = steps
 	to_hit.reason = String(declaration.get("reason", ""))
 	to_hit.step_breakdown = declaration.get("step_breakdown", []).duplicate(true)
@@ -1314,8 +1331,8 @@ func _send_attack(attack: CombatAttack) -> void:
 	if _session.npcs.has(attack.target_player_id):
 		await _resolve_npc_attack(attack)
 		return
-	if _hosting and _transport != null:
-		_transport.send_attack(attack.to_dict(), attack.target_player_id)
+	if _host != null and _host.is_hosting():
+		_host.send_attack(attack.to_dict(), attack.target_player_id)
 		_store.save(_session)
 	else:
 		_session.queue_attack(attack.to_dict(), attack.target_player_id)
@@ -1332,6 +1349,7 @@ func _on_attack_resolved(player_id: String, data: Dictionary) -> void:
 	attack.target_player_id = player_id
 	var is_combat_phase := _fight != null and _fight.state == ActionRound.STATE_ACTIVE
 	_session.resolve_attack(attack.attack_id, player_id, is_combat_phase, data)
+	_advance_error = ""
 	_session.append_attack(player_id, attack.to_dict())
 	_store.save(_session)
 	_broadcast_recent()
@@ -1430,8 +1448,8 @@ func _on_phase_committed_received(player_id: String, data: Dictionary) -> void:
 			_session.set_round(round_before)
 		_status.text = "Cannot save phase acknowledgment. Retry after resolving the storage error."
 		return
-	if _fight != null and _hosting and _transport != null:
-		_transport.send_round(_fight.to_dict())
+	if _fight != null and _host != null:
+		_host.send_round(_fight.to_dict())
 	refresh()
 
 
@@ -1466,8 +1484,8 @@ func _publish_round() -> bool:
 	if not bool(_store.save(_session).get("ok", false)):
 		_status.text = "Cannot save combat state. Resolve the storage error and retry."
 		return false
-	if _hosting and _transport != null:
-		_transport.send_round(_fight.to_dict())
+	if _host != null:
+		_host.send_round(_fight.to_dict())
 	refresh()
 	return true
 
@@ -1590,12 +1608,12 @@ func _adopt_stored_round() -> void:
 func _render_status() -> void:
 	if _status == null:
 		return
-	if not _hosting or _transport == null:
+	if _host == null or not _host.is_hosting():
 		_status.text = "Table closed"
 		_status.add_theme_color_override("font_color", _palette.muted)
 		return
 
-	var connected: Array = _transport.connected_players()
+	var connected: Array = _host.connected_players()
 	var base_text := "nobody connected yet" if connected.is_empty() else "%d %s connected" % [
 		connected.size(), "player" if connected.size() == 1 else "players"
 	]
@@ -1706,7 +1724,7 @@ func _build_roster_card(seat: Dictionary) -> void:
 	var player_id := String(seat.get("player_id", ""))
 	var snapshot := _combat_snapshot(player_id)
 	var has_character := CharacterSnapshot.is_usable(snapshot)
-	var connected: bool = _hosting and _transport != null and _transport.connected_players().has(player_id)
+	var connected: bool = _host != null and _host.is_hosting() and _host.is_player_connected(player_id)
 
 	var panel := PanelContainer.new()
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1921,77 +1939,16 @@ func _render_feed() -> void:
 
 ## One line of log, readable without knowing the payload shape.
 func _describe_event(event: Dictionary) -> String:
-	var kind := String(event.get("kind", ""))
 	var who := _player_name(String(event.get("player_id", "")))
 	var payload: Dictionary = event.get("payload", {}) if typeof(event.get("payload")) == TYPE_DICTIONARY else {}
 	var hero := String(payload.get("character_name", ""))
 	if not hero.is_empty():
 		who = hero
-	var stamp := _time_of(AlternityNum.as_int(event.get("at", 0)))
-
-	match kind:
-		CampaignSession.EVENT_ROLL:
-			var label := String(payload.get("label", ""))
-			var notation := String(payload.get("notation", ""))
-			var what := label if not label.is_empty() else notation
-			# A check roll says what it was against. A bare total is unreadable a
-			# week later, and the degree is the part a table actually remembers.
-			var check_data = payload.get("check", {})
-			if typeof(check_data) == TYPE_DICTIONARY and not check_data.is_empty():
-				var check := SkillCheck.from_dict(check_data)
-				var degree := check.degree()
-				if not degree.is_empty():
-					return "%s  %s rolled %s: %s" % [stamp, who, check.describe(), degree]
-			return "%s  %s rolled %s: %d" % [
-				stamp, who, what, AlternityNum.as_int(payload.get("total", 0))
-			]
-		CampaignSession.EVENT_CHAT:
-			var to := String(payload.get("to", ""))
-			var prefix := "%s  %s" % [stamp, who]
-			if not to.is_empty():
-				# Private lines are marked, so a GM reading the log later knows
-				# the table did not see it.
-				prefix += " (private to %s)" % _player_name(to)
-			return "%s: %s" % [prefix, String(payload.get("text", ""))]
-		CampaignSession.EVENT_AP_AWARD:
-			return "%s  %s awarded %d AP (%s) -- now %d" % [
-				stamp, who,
-				AlternityNum.as_int(payload.get("amount", 0)),
-				String(payload.get("reason", "")),
-				AlternityNum.as_int(payload.get("new_ap", 0)),
-			]
-		CampaignSession.EVENT_AP_SET:
-			return "%s  %s AP set to %d (was %d)" % [
-				stamp, who,
-				AlternityNum.as_int(payload.get("new_ap", 0)),
-				AlternityNum.as_int(payload.get("previous_ap", 0)),
-			]
-		CampaignSession.EVENT_SCENE_END:
-			return "%s  the scene ended -- stun cleared" % stamp
-		CampaignSession.EVENT_ATTACK:
-			return "%s  %s" % [stamp, CombatAttack.from_dict(payload).describe()]
-		CampaignSession.EVENT_CHECK:
-			return "%s  the GM asked %s for %s" % [stamp, String(payload.get("target_name", "Everyone")), SkillCheck.from_dict(payload).describe()]
-		CampaignSession.EVENT_JOIN:
-			return "%s  %s joined" % [stamp, who]
-		CampaignSession.EVENT_NOTE:
-			return "%s  note: %s" % [stamp, String(payload.get("text", ""))]
-		CampaignSession.EVENT_BUFF:
-			var target_name := _player_name(String(payload.get("target_player_id", "")))
-			var explicit_target := String(payload.get("target_name", "")).strip_edges()
-			if not explicit_target.is_empty():
-				target_name = explicit_target
-			var skill := String(payload.get("skill_name", "a spell"))
-			var degree := String(payload.get("degree", ""))
-			return "%s  %s cast %s on %s (%s)!" % [stamp, who, skill, target_name, degree]
-	return "%s  %s: %s" % [stamp, kind, who]
+	return TableEventFormatter.format_gm(event, who, _player_name)
 
 
 func _time_of(unix: int) -> String:
-	if unix <= 0:
-		return "--:--"
-	var t := Time.get_datetime_dict_from_unix_time(unix)
-	return "%02d:%02d" % [t["hour"], t["minute"]]
+	return TableEventFormatter.format_time(unix)
 
 
 func _player_name(player_id: String) -> String:
@@ -2052,8 +2009,8 @@ func _on_rule_pressed(check: SkillCheck, step: int, reason: String = "") -> void
 	# Ruling on a skill is the GM deciding it matters right now, which is what
 	# the shortcuts are trying to predict.
 	_note_check_skill(check.skill_id)
-	if _transport != null:
-		_transport.send_ruling(check.to_dict(), check.player_id)
+	if _host != null:
+		_host.send_ruling(check.to_dict(), check.player_id)
 	_store.save(_session)
 	_render_checks()
 	_render_status()
@@ -2079,8 +2036,8 @@ func _on_refuse_check_pressed(check: SkillCheck) -> void:
 	check.cancel("The GM says no.")
 	_drop_pending(check)
 	_session.resolve_check_request(check.check_id)
-	if _transport != null:
-		_transport.send_ruling(check.to_dict(), check.player_id)
+	if _host != null:
+		_host.send_ruling(check.to_dict(), check.player_id)
 	_store.save(_session)
 	_render_checks()
 	_render_status()
@@ -2135,9 +2092,9 @@ func _call_check_for(skill: Dictionary) -> void:
 	check_call.gm_step = clampi(AlternityNum.as_int(chosen.get("step", 0)), SkillCheck.MIN_STEP, SkillCheck.MAX_STEP)
 	check_call.reason = String(chosen.get("reason", ""))
 	var recipient := String(chosen.get("target_player_id", ""))
-	if _transport != null and _hosting:
+	if _host != null:
 		# Empty recipient means the whole table.
-		_transport.send_ruling(check_call.to_dict(), recipient)
+		_host.send_ruling(check_call.to_dict(), recipient, true)
 	_session.queue_called_check(check_call.to_dict(), recipient)
 
 	_note_check_skill(skill_id)
@@ -2248,9 +2205,8 @@ func _on_set_ap_pressed(player_id: String) -> void:
 ## their committed character. Without this the ledger and the player's sheet
 ## would only agree the next time they reconnected.
 func _broadcast_recent() -> void:
-	if not _hosting or _transport == null or _session.events.is_empty():
-		return
-	_transport.deliver_event(_session.events[_session.events.size() - 1])
+	if _host != null:
+		_host.broadcast_recent()
 
 
 # --- Chat ------------------------------------------------------------------
@@ -2264,15 +2220,8 @@ func _send_chat() -> void:
 	if _chat_target.get_selected() >= 0:
 		to = String(_chat_target.get_item_metadata(_chat_target.get_selected()))
 
-	if _hosting and _transport != null:
-		# Hosting: the transport logs it and delivers it, so the GM's own line
-		# gets a sequence number from the same place every other event does.
-		_transport.send_chat(text, to)
-	else:
-		# Not hosting. Still worth recording -- a GM running the table on one
-		# device uses the log as their notes.
-		_session.append_chat(String(_session.gm_seat().get("player_id", "")), text, to)
-	_store.flush_events(_session)
+	if _host != null:
+		_host.send_chat(text, to)
 	_chat_field.text = ""
 	_render_feed()
 
@@ -2297,13 +2246,13 @@ func _unhandled_input(event: InputEvent) -> void:
 func _on_settings_pressed() -> void:
 	if _router == null:
 		return
-	var connected: Array = _transport.connected_players() if _hosting and _transport != null else []
+	var connected: Array = _host.connected_players() if _host != null else []
 	var answer = await _router.push(TABLE_SETTINGS_ROUTE, {
 		"palette": _palette,
 		"session": _session,
-		"hosting": _hosting,
+		"hosting": is_hosting(),
 		"connected": connected,
-		"addresses": _local_addresses(),
+		"addresses": GmHostSession.local_addresses(),
 		"router": _router,
 	})
 	if not is_instance_valid(self) or typeof(answer) != TYPE_DICTIONARY:
@@ -2319,8 +2268,8 @@ func _on_settings_pressed() -> void:
 			for rule_id in edits.get("rules", {}):
 				_session.set_campaign_optional_rule(String(rule_id), bool(edits["rules"][rule_id]))
 			_store.save(_session)
-			if _transport != null:
-				_transport.send_roster()
+			if _host != null:
+				_host.send_roster()
 		"toggle_hosting":
 			_toggle_hosting()
 		"remove_seat":
@@ -2333,89 +2282,39 @@ func _on_settings_pressed() -> void:
 			closed.emit()
 
 
-## Every address this device can be reached at, for the read-it-out fallback.
-##
-## Loopback is filtered out: 127.0.0.1 is the one address guaranteed not to work
-## from another device, and offering it is worse than offering nothing. IPv6 is
-## dropped too -- reading one aloud is not a thing anyone will do successfully.
-func _local_addresses() -> String:
-	var usable: Array = []
-	for address in IP.get_local_addresses():
-		var text := String(address)
-		if text.begins_with("127.") or text.contains(":"):
-			continue
-		usable.append(text)
-	return "this device's IP address" if usable.is_empty() else ", ".join(usable)
-
-
 # --- Hosting ---------------------------------------------------------------
 
 func _toggle_hosting() -> void:
-	if _hosting:
+	if _host == null:
+		return
+	if _host.is_hosting():
 		_stop_hosting()
 		refresh()
 		return
 
-	# A campaign made from the campaign list has no seats at all, and a table with
-	# no GM seat has nowhere to put a private line -- the host resolves "to the
-	# GM" against this seat, and without it a whispered message would be
-	# broadcast to everyone. Hosting is what makes this device the GM, so this is
-	# the moment to say so.
-	if _session.gm_seat().is_empty():
-		_session.set_gm(_session.add_seat("Game Master"))
-		_store.save(_session)
-
-	if _transport == null:
-		_transport = EnetTransport.new()
-		_transport.player_connected.connect(_on_player_connected)
-		_transport.player_disconnected.connect(_on_player_disconnected)
-		_transport.event_received.connect(_on_networked_event)
-		_transport.character_received.connect(_on_character_received)
-		_transport.check_requested.connect(_on_check_requested)
-		_transport.check_dismissed.connect(_on_check_dismissed)
-		_transport.action_check_received.connect(_on_action_check_received)
-		_transport.attack_resolved.connect(_on_attack_resolved)
-		_transport.defence_declared.connect(_on_defence_declared)
-		_transport.postpone_declared.connect(_on_postpone_declared)
-		_transport.phase_committed_received.connect(_on_phase_committed_received)
-		_transport.transport_error.connect(_on_transport_error)
-
-
-	if _transport.host(_session, EnetTransport.DEFAULT_PORT) != OK:
+	var initial_round: Dictionary = _fight.to_dict() if _fight != null else {}
+	if _host.start_hosting(EnetTransport.DEFAULT_PORT, initial_round) != OK:
 		# The reason is already on screen, put there by _on_transport_error.
 		refresh()
 		return
 
-	_hosting = true
-	# A fight already in progress goes out as soon as there is anybody to send it
-	# to, so a player joining mid-session sees the board rather than nothing.
-	if _fight != null:
-		_transport.send_round(_fight.to_dict())
-	# Discovery is allowed to fail on its own: a table that cannot be searched for
-	# can still be joined by address.
-	_discovery = LanDiscovery.new()
-	_discovery.advertise(_session, EnetTransport.DEFAULT_PORT)
 	set_process(true)
 	refresh()
 
 
 func _stop_hosting() -> void:
-	_hosting = false
-	if _transport != null:
-		_transport.leave()
-	if _discovery != null:
-		_discovery.stop()
-		_discovery = null
+	if _host != null:
+		_host.stop_hosting()
 	set_process(false)
 
 
 ## Whether the table is open, for the shell and for tests.
 func is_hosting() -> bool:
-	return _hosting
+	return _host != null and _host.is_hosting()
 
 
 func transport() -> EnetTransport:
-	return _transport
+	return _host.transport() if _host != null else null
 
 
 ## Poll the table.
@@ -2424,12 +2323,9 @@ func transport() -> EnetTransport:
 ## tearing this screen down stops the network with it and cannot leave a socket
 ## pumping into a freed screen.
 func _process(delta: float) -> void:
-	if not _hosting:
+	if not is_hosting():
 		return
-	if _transport != null:
-		_transport.poll()
-	if _discovery != null:
-		_discovery.poll()
+	_host.poll()
 
 	_presence_clock += delta
 	if _presence_clock >= PRESENCE_INTERVAL:
@@ -2438,11 +2334,6 @@ func _process(delta: float) -> void:
 
 
 func _on_player_connected(_player_id: String, is_reconnect: bool) -> void:
-	# A first-time join was seated by the handshake, so the campaign changed on
-	# disk. A reconnect only touched last_seen, which is still worth keeping.
-	_store.save(_session)
-	# The current fight travels in the addressed welcome packet. Broadcasting it
-	# here made reconnect catch-up a second, timing-dependent operation.
 	if not is_reconnect:
 		_summary_cache.clear()
 	refresh()
@@ -2452,48 +2343,14 @@ func _on_player_disconnected(_player_id: String) -> void:
 	refresh()
 
 
-## An event arrived from a player device.
-##
-## Flushed rather than saved: no seat changed, and the log is the one part of a
-## campaign that must not wait for an explicit save.
-func _on_networked_event(event: Dictionary) -> void:
-	var saved_state := false
-	if String(event.get("kind", "")) == CampaignSession.EVENT_BUFF:
-		var effect: Dictionary = event.get("payload", {})
-		var target := String(effect.get("target_player_id", ""))
-		if _session.npcs.has(target):
-			var target_doc := CharacterDoc.from_dict(_rules, _session.npcs[target])
-			saved_state = target_doc.apply(CharacterDoc.ALL, func(character): return FxEffects.apply(character, effect, _rules))
-			_session.npcs[target] = target_doc.to_dict()
-			_render_roster()
-	if String(event.get("kind", "")) == CampaignSession.EVENT_ROLL:
-		var payload = event.get("payload", {})
-		if typeof(payload) == TYPE_DICTIONARY:
-			var check = payload.get("check", {})
-			if typeof(check) == TYPE_DICTIONARY:
-				saved_state = _session.resolve_called_check(
-					String(check.get("check_id", "")),
-					String(event.get("player_id", ""))
-				)
-	if saved_state:
-		_store.save(_session)
-	else:
-		_store.flush_events(_session)
+func _on_host_event_processed(_event: Dictionary, roster_dirty: bool) -> void:
+	if roster_dirty:
+		_render_roster()
 	_render_feed()
 	_render_status()
 
 
-func _on_check_dismissed(_player_id: String, _check_id: String) -> void:
-	_store.save(_session)
-
-
-## A player committed a character, or sent an updated copy of one.
-##
-## Saved because the character lives on the seat: a GM who reopens the campaign
-## next week should still see the sheet, rather than an empty row until that
-## player happens to connect again.
 func _on_character_received(player_id: String, snapshot: Dictionary) -> void:
-	_store.save(_session)
 	_summary_cache.clear()
 	if _fight != null and _fight.has_combatant(player_id):
 		var raw_char: Dictionary = CharacterSnapshot.character_of(snapshot)
@@ -2512,9 +2369,11 @@ func _on_transport_error(message: String) -> void:
 
 
 func _exit_tree() -> void:
-	# Leaving the screen closes the table. A socket outliving the screen that owns
-	# it would keep answering for a campaign nobody is looking at.
-	_stop_hosting()
+	# Leaving the screen closes the table and severs transport signals so
+	# nothing outlives this screen or leaks a RefCounted cycle.
+	if _host != null:
+		_host.dispose()
+	set_process(false)
 
 
 # --- Campaign-owned NPCs ---------------------------------------------------
@@ -2573,7 +2432,7 @@ func _add_npc() -> void:
 func _open_npc(id: String) -> void:
 	await _router.push(preload("res://scenes/ui/routes/npc_sheet_route.tscn"), {
 		"session": _session, "store": _store, "npc_id": id,
-		"rules": _rules, "router": _router, "palette": _palette, "transport": _transport,
+		"rules": _rules, "router": _router, "palette": _palette, "transport": transport(),
 	})
 	if is_instance_valid(self):
 		refresh()
@@ -2614,30 +2473,14 @@ func _resolve_npc_attack(attack: CombatAttack) -> void:
 	var doc := CharacterDoc.from_dict(_rules, _session.npcs[id])
 	var local := TableSession.new(null, null, null, _rules)
 	local.doc = doc
-	local.rules = _rules
 	var runner := CheckRunner.new(_rules, _router, _palette)
-	var absorbed := 0
-	attack.details["armor_rolls"] = []
-	if attack.hits():
-		for layer in _rules.combat.armor_layers(doc.raw(), attack.impact_type):
-			var rolled := await runner.roll_notation(String(layer.get("notation", "")), String(layer.get("name", "Armor")))
-			if not is_instance_valid(self) or rolled < 0:
-				return
-			attack.details["armor_rolls"].append(runner.last_notation.duplicate(true))
-			absorbed = maxi(absorbed, rolled)
-	var knockout := local.knockout_check_for(attack)
-	var outcome := local.apply_attack(attack, absorbed)
-	var down := false
-	if bool(knockout.get("required", false)) and not bool(outcome.get("negated", false)):
-		var skill: Dictionary = _rules.get_skill_by_id(AlternityNum.as_int(knockout.get("skill_id", -1)))
-		var check := SkillCheck.call_for(_rules.skill_label(skill), 0, String(knockout.get("reason", "")))
-		var rolled = await runner.run_called(check, doc, skill)
-		if not is_instance_valid(self):
-			return
-		if rolled != null:
-			down = not rolled.is_success()
-			attack.details["knockout_check"] = rolled.to_dict()
-	local.report_attack(attack, absorbed, outcome, down)
+	var res := await AttackResolutionRunner.resolve(attack, doc, local, _rules, runner)
+	local.leave()
+	if not is_instance_valid(self) or not bool(res.get("completed", false)):
+		return
+	var absorbed := AlternityNum.as_int(res.get("absorbed", 0))
+	var down := bool(res.get("down", false))
+	var outcome: Dictionary = res.get("outcome", {})
 	if _fight != null and _fight.state == ActionRound.STATE_ACTIVE:
 		_session.stage_npc_attack({
 			"npc_id": id,

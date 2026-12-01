@@ -552,61 +552,13 @@ func _on_parry_pressed(attack: CombatAttack) -> void:
 func _on_resolve_attack_pressed(attack: CombatAttack) -> void:
 	if ctx == null or ctx.table == null or ctx.checks == null or ctx.doc == null:
 		return
-
-	attack.details["armor_rolls"] = []
-	var absorbed := 0
-	for layer in ctx.rules.combat.armor_layers(ctx.doc.raw(), attack.impact_type):
-		var rolled: int = await ctx.checks.roll_notation(
-			String(layer.get("notation", "")),
-			"%s absorbs" % String(layer.get("name", "Armor"))
-		)
-		if not is_instance_valid(self):
-			return
-		# Walking away from the tray is not an answer, and the attack stays in the
-		# queue until it gets one.
-		if rolled < 0:
-			return
-		# Layers do not add up: every one is rolled, and the best of them answers.
-		attack.details["armor_rolls"].append(ctx.checks.last_notation.duplicate(true))
-		absorbed = maxi(absorbed, rolled)
-
-	var knockout: Dictionary = ctx.table.knockout_check_for(attack)
-	var outcome: Dictionary = ctx.table.apply_attack(attack, absorbed)
-
-	var down := false
-	if bool(knockout.get("required", false)) and not bool(outcome.get("negated", false)):
-		down = not await _survives_the_hit(knockout)
-		if not is_instance_valid(self):
-			return
-		if down:
-			outcome["knocked_out"] = true
-			outcome["endurance_failed"] = true
-
-	if bool(knockout.get("required", false)):
-		attack.details["knockout_check"] = ctx.checks.last_check.duplicate(true)
-	ctx.table.report_attack(attack, absorbed, outcome, down)
+	var res: Dictionary = await AttackResolutionRunner.resolve(
+		attack, ctx.doc, ctx.table, ctx.rules, ctx.checks
+	)
+	if not is_instance_valid(self) or not bool(res.get("completed", false)):
+		return
 	_on_round_changed()
 	save_requested.emit()
-
-
-## The Stamina-endurance check an Amazing hit forces.
-##
-## Returns true when they stay standing, which is also what an abandoned roll
-## returns -- refusing to throw the dice must not be a way to be knocked out.
-func _survives_the_hit(knockout: Dictionary) -> bool:
-	var skill: Dictionary = ctx.rules.get_skill_by_id(AlternityNum.as_int(knockout.get("skill_id", -1), -1))
-	if skill.is_empty():
-		return true
-	var check := SkillCheck.call_for(
-		ctx.rules.skill_label(skill),
-		0,
-		String(knockout.get("reason", "")),
-		AlternityNum.as_int(knockout.get("skill_id", -1), -1)
-	)
-	var rolled = await ctx.checks.run_called(check, ctx.doc, skill)
-	if rolled == null:
-		return true
-	return (rolled as SkillCheck).is_success()
 
 
 ## The dodge, and what it costs.

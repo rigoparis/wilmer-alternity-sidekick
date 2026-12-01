@@ -718,3 +718,35 @@ static func cost_button(action: String, cost: int, unit: String = "SP") -> Butto
 	button.custom_minimum_size = Vector2(0, 36)
 	button.clip_text = true
 	return button
+
+
+## A small flat icon button styled from the active palette (AGENTS.md section 5).
+static func flat_icon_button(
+	icon_tex: Texture2D,
+	palette: ThemePalette,
+	min_size: Vector2 = Vector2(22, 22),
+	tooltip: String = "",
+	border_accent: bool = false,
+	radius: int = 3
+) -> Button:
+	var btn := Button.new()
+	btn.icon = icon_tex
+	btn.expand_icon = true
+	btn.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	btn.vertical_icon_alignment = VERTICAL_ALIGNMENT_CENTER
+	btn.custom_minimum_size = min_size
+	btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	if not tooltip.is_empty():
+		btn.tooltip_text = tooltip
+	var border_col := palette.accent if border_accent else Color(0, 0, 0, 0)
+	btn.add_theme_stylebox_override("normal", flat_style(palette.surface_soft, border_col, radius))
+	btn.add_theme_stylebox_override("hover", flat_style(palette.surface_soft.lightened(0.1), palette.accent, radius))
+	btn.add_theme_stylebox_override("pressed", flat_style(palette.accent, Color(0, 0, 0, 0), radius))
+	btn.add_theme_stylebox_override("disabled", flat_style(palette.surface, Color(palette.muted, 0.25), radius))
+	btn.add_theme_color_override("icon_normal_color", palette.text)
+	btn.add_theme_color_override("icon_hover_color", palette.text if border_accent else palette.accent)
+	btn.add_theme_color_override("icon_pressed_color", palette.text if border_accent else palette.accent)
+	btn.add_theme_color_override("icon_disabled_color", Color(palette.muted, 0.35))
+	return btn

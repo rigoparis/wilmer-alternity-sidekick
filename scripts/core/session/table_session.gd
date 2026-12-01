@@ -1105,47 +1105,8 @@ func describe(event: Dictionary) -> String:
 	var payload: Dictionary = event.get("payload", {}) if typeof(event.get("payload")) == TYPE_DICTIONARY else {}
 	var mine: bool = transport != null and String(event.get("player_id", "")) == transport.local_player_id()
 	var who := _event_name(String(event.get("player_id", "")), payload)
-
-	match String(event.get("kind", "")):
-		CampaignSession.EVENT_ROLL:
-			var check_data = payload.get("check", {})
-			if typeof(check_data) == TYPE_DICTIONARY and not check_data.is_empty():
-				var check := SkillCheck.from_dict(check_data)
-				if not check.degree().is_empty():
-					return "%s rolled %s: %s" % [who, check.describe(), check.degree()]
-			var label := String(payload.get("label", ""))
-			var what := label if not label.is_empty() else String(payload.get("notation", ""))
-			return "%s rolled %s: %d" % [who, what, AlternityNum.as_int(payload.get("total", 0))]
-		CampaignSession.EVENT_CHAT:
-			var private_line := not String(payload.get("to", "")).is_empty()
-			return "%s%s: %s" % [who, " (private)" if private_line else "", String(payload.get("text", ""))]
-		CampaignSession.EVENT_AP_AWARD:
-			if not mine:
-				return "%s was awarded achievement points" % who
-			return "%s was awarded %d AP -- %s" % [
-				who,
-				AlternityNum.as_int(payload.get("amount", 0)),
-				String(payload.get("reason", "")),
-			]
-		CampaignSession.EVENT_AP_SET:
-			return "%s's achievement points were set to %d" % [who, AlternityNum.as_int(payload.get("new_ap", 0))]
-		CampaignSession.EVENT_SCENE_END:
-			return "The scene ended -- your stun clears"
-		CampaignSession.EVENT_ATTACK:
-			return CombatAttack.from_dict(payload).describe()
-		CampaignSession.EVENT_CHECK:
-			return "The GM asked %s for %s" % [String(payload.get("target_name", "Everyone")), SkillCheck.from_dict(payload).describe()]
-		CampaignSession.EVENT_JOIN:
-			return "%s joined" % who
-		CampaignSession.EVENT_NOTE:
-			return String(payload.get("text", ""))
-		CampaignSession.EVENT_BUFF:
-			var caster := who
-			var target_name := _event_name(String(payload.get("target_player_id", "")), {"character_name": payload.get("target_name", "")})
-			var skill := String(payload.get("skill_name", "a spell"))
-			var degree := String(payload.get("degree", ""))
-			return "%s cast %s on %s (%s)!" % [caster, skill, target_name, degree]
-	return String(event.get("kind", ""))
+	var target_name := _event_name(String(payload.get("target_player_id", "")), {"character_name": payload.get("target_name", "")})
+	return TableEventFormatter.format_player(event, who, target_name, mine)
 
 
 func _event_name(player_id: String, payload: Dictionary) -> String:

@@ -636,7 +636,7 @@ func _populate_selected_powers_table(container: Container, rows: Array) -> void:
 			hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		grid.add_child(hdr)
 
-	var groups := _group_selected_powers(rows)
+	var groups := SkillViewHelpers.group_fx_powers(rows, ctx.rules)
 	for group in groups:
 		var broad: Dictionary = group.get("broad", {})
 		if not broad.is_empty():
@@ -718,84 +718,11 @@ func _add_power_grid_row(grid: GridContainer, item: Dictionary, is_broad: bool, 
 
 	# 6. FX Cost
 	var fx_cost_lbl := Label.new()
-	if is_broad:
-		fx_cost_lbl.text = "-"
-	else:
-		var is_perm: bool = rules.fx.is_fx_skill_permanent(raw, item_name)
-		if is_perm:
-			var perm_cost := AlternityNum.as_int(item.get("permanent_cost", 0))
-			fx_cost_lbl.text = "%d (Perm)" % perm_cost
-		else:
-			var act: Dictionary = rules.fx.fx_activation_cost(raw, item_name)
-			var base_pts := AlternityNum.as_int(act.get("points", 1))
-			var max_pts := AlternityNum.as_int(act.get("points_max", base_pts))
-			var surcharge := AlternityNum.as_int(act.get("untrained_surcharge", 0))
-			if max_pts > base_pts:
-				fx_cost_lbl.text = "%d-%d" % [base_pts + surcharge, max_pts + surcharge]
-			else:
-				fx_cost_lbl.text = str(AlternityNum.as_int(act.get("total", base_pts)))
+	fx_cost_lbl.text = SkillViewHelpers.format_fx_cost(rules, raw, item, is_broad)
 	fx_cost_lbl.add_theme_color_override("font_color", palette.muted)
 	fx_cost_lbl.add_theme_font_size_override("font_size", Widgets.FONT_DETAIL)
 	fx_cost_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	grid.add_child(fx_cost_lbl)
-
-
-func _group_selected_powers(rows: Array) -> Array:
-	var rules: AlternityRules = ctx.rules
-	var broad_map: Dictionary = {}
-	var standalone: Array = []
-
-	for item in rows:
-		var is_broad: bool = String(item.get("type", "")) == "broad"
-		var item_name: String = String(item.get("name", ""))
-		if is_broad:
-			if not broad_map.has(item_name):
-				broad_map[item_name] = {"broad": item, "specialties": []}
-			else:
-				broad_map[item_name]["broad"] = item
-		else:
-			var broad_name: String = String(item.get("broad_skill", ""))
-			if not broad_name.is_empty():
-				if not broad_map.has(broad_name):
-					var broad_def: Dictionary = rules.fx.get_broad_skill(broad_name)
-					if not broad_def.is_empty():
-						var broad_copy := broad_def.duplicate(true)
-						broad_copy["type"] = "broad"
-						broad_copy["rank"] = 1
-						broad_map[broad_name] = {"broad": broad_copy, "specialties": []}
-					else:
-						standalone.append(item)
-						continue
-				broad_map[broad_name]["specialties"].append(item)
-			else:
-				standalone.append(item)
-
-	var sorted_groups: Array = broad_map.values()
-	sorted_groups.sort_custom(func(a, b):
-		var broad_a: Dictionary = a.get("broad", {})
-		var broad_b: Dictionary = b.get("broad", {})
-		return String(broad_a.get("name", "")) < String(broad_b.get("name", ""))
-	)
-	var result: Array = []
-	for group in sorted_groups:
-		result.append(group)
-	if not standalone.is_empty():
-		result.append({"broad": {}, "specialties": standalone})
-	return result
-
-
-func _build_picker(container: Container) -> void:
-	var box := Widgets.section(container, "Powers", ctx.palette)
-	if ctx.is_wide_layout:
-		Widgets.expand_section(box)
-
-	_picker = FxPicker.new()
-	if ctx.is_wide_layout:
-		_picker.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	box.add_child(_picker)
-	_picker.setup(ctx)
-	_picker.change_requested.connect(func(): save_requested.emit())
-	_picker.detail_requested.connect(_open_detail)
 
 
 func _open_detail(skill: Dictionary) -> void:

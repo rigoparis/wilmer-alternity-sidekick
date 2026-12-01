@@ -437,59 +437,7 @@ func _selected_skills_rows() -> Array:
 
 
 func _group_selected_skills(rows: Array) -> Dictionary:
-	var rules: AlternityRules = ctx.rules
-	var broad_map: Dictionary = {}
-	var standalone: Array = []
-
-	for skill in rows:
-		var is_broad: bool = skill.get("type", "") == "broad"
-		var skill_id: int = AlternityNum.as_int(skill.get("id", -1))
-		if is_broad:
-			if not broad_map.has(skill_id):
-				broad_map[skill_id] = {"broad": skill, "specialties": []}
-			else:
-				broad_map[skill_id]["broad"] = skill
-		else:
-			var broad_id: int = AlternityNum.as_int(skill.get("broad_id", -1))
-			if broad_id >= 0:
-				if not broad_map.has(broad_id):
-					var broad_def: Dictionary = rules.get_skill_by_id(broad_id)
-					if not broad_def.is_empty():
-						var broad_copy := broad_def.duplicate(true)
-						broad_copy["rank"] = rules.skill_rank(ctx.doc.raw(), broad_id)
-						broad_copy["score"] = rules.skill_score(ctx.doc.raw(), broad_def)
-						broad_map[broad_id] = {"broad": broad_copy, "specialties": []}
-					else:
-						standalone.append(skill)
-						continue
-				broad_map[broad_id]["specialties"].append(skill)
-			else:
-				standalone.append(skill)
-
-	var ability_order := {"STR": 0, "DEX": 1, "CON": 2, "INT": 3, "WIL": 4, "PER": 5}
-	var sorted_groups: Array = broad_map.values()
-	sorted_groups.sort_custom(func(a, b):
-		var broad_a: Dictionary = a.get("broad", {})
-		var broad_b: Dictionary = b.get("broad", {})
-		var stat_a: String = String(broad_a.get("stat", "STR"))
-		var stat_b: String = String(broad_b.get("stat", "STR"))
-		var order_a: int = ability_order.get(stat_a, 99)
-		var order_b: int = ability_order.get(stat_b, 99)
-		if order_a != order_b:
-			return order_a < order_b
-		return String(broad_a.get("name", "")) < String(broad_b.get("name", ""))
-	)
-
-	for group in sorted_groups:
-		group["specialties"].sort_custom(func(a, b):
-			return String(a.get("name", "")) < String(b.get("name", ""))
-		)
-
-	standalone.sort_custom(func(a, b):
-		return String(a.get("name", "")) < String(b.get("name", ""))
-	)
-
-	return {"groups": sorted_groups, "standalone": standalone}
+	return SkillViewHelpers.group_skills(rows, ctx.rules, ctx.doc.raw(), true)
 
 
 ## A tab whose skills draw on a live resource puts its tracker here, between the

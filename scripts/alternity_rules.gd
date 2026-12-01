@@ -1031,6 +1031,15 @@ func character_resistance_modifier(character: Dictionary, ability: String) -> in
 	return rm + FxEffects.modifier(character, "resistance") + (FxEffects.modifier(character, "physical_resistance") if ability in ["STR", "DEX"] else 0)
 
 
+## Returns the Alternity Ordinary / Good / Amazing thresholds for a target score.
+static func check_thresholds(score: int) -> Dictionary:
+	return {
+		"ordinary": score,
+		"good": int(floor(score / 2.0)),
+		"amazing": int(floor(score / 4.0)),
+	}
+
+
 ## Returns the untrained score (floor(Ability Score / 2)) used for untrained skill checks.
 func untrained_ability_score(character: Dictionary, ability: String) -> int:
 	var abilities := effective_abilities(character)
