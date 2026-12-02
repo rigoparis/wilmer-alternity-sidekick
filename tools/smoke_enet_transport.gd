@@ -43,6 +43,7 @@ func _run() -> void:
 	await _test_unknown_player_can_be_refused()
 	await _test_a_moved_table_is_not_joined_by_accident()
 	await _test_peer_ids_never_escape()
+	await _test_large_reconnect_replay_chunks_above_packet_limit()
 
 	_teardown()
 	finish()
@@ -611,3 +612,74 @@ func _test_peer_ids_never_escape() -> void:
 	for event in _session.events:
 		var who := String(event.get("player_id", ""))
 		check_false(who.is_valid_int() and not who.is_empty(), "no log event is attributed to a peer id")
+
+
+## A long offline gap can easily exceed MAX_PACKET_BYTES when serialized as one
+## JSON array. Replay must split into ordered chunks below the packet cap so a
+## reconnecting player never loses their history silently.
+func _test_large_reconnect_replay_chunks_above_packet_limit() -> void:
+	var player_id: String = _client.local_player_id()
+	var seq_before: int = _session.last_seq()
+
+	_untrack(_client)
+	await _pump_until(func(): return _host.connected_players().is_empty())
+
+	# Append 2,000 realistic roll events so an unchunked MSG_REPLAY packet
+	# exceeds MAX_PACKET_BYTES (2 MiB).
+	var padding := "x".repeat(1200)
+	var count := 2000
+	for i in count:
+		_session.append_roll(player_id, {
+			"label": "Awareness #%d" % i,
+			"notation": "d20+d0",
+			"total": (i % 20) + 1,
+			"dice": [(i % 20) + 1],
+			"detail": padding,
+		})
+
+	var missed: Array = _session.visible_events_since(player_id, seq_before)
+	var single_packet_bytes := JSON.stringify({"kind": Transport.MSG_REPLAY, "events": missed}).to_utf8_buffer().size()
+	check_true(
+		single_packet_bytes > Transport.MAX_PACKET_BYTES,
+		"test fixture exceeds MAX_PACKET_BYTES as a single packet (%d bytes)" % single_packet_bytes
+	)
+
+	var chunks := Transport.chunk_replay_events(missed)
+	check_true(chunks.size() > 1, "chunk_replay_events splits large history into multiple chunks")
+	var all_under_cap := true
+	for chunk in chunks:
+		var bytes := JSON.stringify({"kind": Transport.MSG_REPLAY, "events": chunk}).to_utf8_buffer().size()
+		if bytes > Transport.MAX_PACKET_BYTES:
+			all_under_cap = false
+			break
+	check_true(all_under_cap, "every replay chunk serializes under MAX_PACKET_BYTES")
+
+	_client = _track(Transport.new())
+	var welcomed := []
+	var received: Array = []
+	var chunk_count := [0]
+	var live_chat := []
+	_client.player_connected.connect(func(id: String, is_reconnect: bool): welcomed.append([id, is_reconnect]))
+	_client.events_replayed.connect(func(events: Array):
+		chunk_count[0] += 1
+		received.append_array(events)
+	)
+	_client.chat_received.connect(func(_who: String, text: String, _to: String): live_chat.append(text))
+
+	_client.join("127.0.0.1", PORT, player_id, "Alice", seq_before)
+	var replayed_all := await _pump_until(func(): return welcomed.size() > 0 and received.size() >= count, 600)
+	check_true(replayed_all, "reconnecting client receives full >2 MiB replay over real ENet")
+	check_eq(received.size(), count, "all 2,000 missed events arrived")
+	check_true(chunk_count[0] > 1, "large replay arrived across multiple MSG_REPLAY packets")
+
+	var ordered := received.size() == count
+	for i in received.size():
+		if AlternityNum.as_int(received[i].get("seq", -1)) != seq_before + 1 + i:
+			ordered = false
+			break
+	check_true(ordered, "replayed events preserve exact monotonic sequence order")
+	check_eq(_client.last_seen_seq(), seq_before + count, "client last_seen_seq advances to the final replayed event")
+
+	_host.send_chat("after large replay")
+	var got_live := await _pump_until(func(): return live_chat.has("after large replay"))
+	check_true(got_live, "subsequent live messages still arrive after chunked replay")

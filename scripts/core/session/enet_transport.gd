@@ -118,6 +118,10 @@ var allow_new_players: bool = true
 const MAX_PACKETS_PER_POLL := 64
 const MAX_PACKET_BYTES := 2 * 1024 * 1024
 
+## Target ceiling for each MSG_REPLAY packet so long reconnect histories split
+## cleanly below MAX_PACKET_BYTES while preserving strict event order.
+const MAX_REPLAY_CHUNK_BYTES := 512 * 1024
+
 var _peer: ENetMultiplayerPeer
 var _session: CampaignSession
 var _role: Role = Role.PLAYER
@@ -816,7 +820,7 @@ func _handle_hello(from_peer: int, message: Dictionary) -> void:
 	var since := AlternityNum.as_int(message.get("since_seq", 0))
 	var missed := _session.visible_events_since(player_id, since)
 	if not missed.is_empty():
-		_send_to_peer(from_peer, {"kind": MSG_REPLAY, "events": missed})
+		_send_replay(from_peer, missed)
 
 	if not is_reconnect:
 		# A new seat is worth a log line; a returning one is not, or a campaign
@@ -825,6 +829,35 @@ func _handle_hello(from_peer: int, message: Dictionary) -> void:
 
 	player_connected.emit(player_id, is_reconnect)
 	send_roster()
+
+
+## Split missed history into ordered replay chunks each below MAX_PACKET_BYTES.
+static func chunk_replay_events(events: Array, max_bytes: int = MAX_REPLAY_CHUNK_BYTES) -> Array:
+	if events.is_empty():
+		return []
+	var budget := maxi(1, mini(max_bytes, MAX_PACKET_BYTES))
+	var envelope_bytes := JSON.stringify({"kind": MSG_REPLAY, "events": []}).to_utf8_buffer().size()
+	var chunks: Array = []
+	var current: Array = []
+	var current_bytes := envelope_bytes
+	for event in events:
+		var event_bytes := JSON.stringify(event).to_utf8_buffer().size()
+		var extra := event_bytes + (0 if current.is_empty() else 1)
+		if not current.is_empty() and current_bytes + extra > budget:
+			chunks.append(current)
+			current = []
+			current_bytes = envelope_bytes
+			extra = event_bytes
+		current.append(event)
+		current_bytes += extra
+	if not current.is_empty():
+		chunks.append(current)
+	return chunks
+
+
+func _send_replay(peer_id: int, events: Array) -> void:
+	for chunk in chunk_replay_events(events):
+		_send_to_peer(peer_id, {"kind": MSG_REPLAY, "events": chunk})
 
 
 ## Turn what a client addressed a line to into a seat id.
