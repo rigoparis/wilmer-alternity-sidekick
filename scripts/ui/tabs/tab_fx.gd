@@ -18,6 +18,7 @@ extends SheetTab
 ##
 
 const DETAIL_ROUTE := preload("res://scenes/ui/routes/skill_detail_route.tscn")
+const ICON_ROLL := preload("res://assets/dice-d20.svg")
 
 ## Narrower than this and the tab stacks instead of splitting into columns.
 ##
@@ -621,19 +622,23 @@ func _populate_selected_powers_table(container: Container, rows: Array) -> void:
 	var palette := ctx.palette
 
 	var grid := GridContainer.new()
-	grid.columns = 6
+	grid.columns = 7
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	grid.add_theme_constant_override("h_separation", Widgets.GAP_ROW)
+	grid.add_theme_constant_override("h_separation", Widgets.GAP_TIGHT)
 	grid.add_theme_constant_override("v_separation", Widgets.GAP_TIGHT)
 	container.add_child(grid)
 
-	for title in ["Cost", "Rank", "Power", "Score", "Die", "FX Cost"]:
+	for title in ["Cost", "Rank", "Power", "O/G/A", "Die", "FX Cost", "Roll"]:
 		var hdr := Label.new()
 		hdr.text = title
 		hdr.add_theme_color_override("font_color", palette.muted)
 		hdr.add_theme_font_size_override("font_size", Widgets.FONT_CAPTION)
 		if title == "Power":
 			hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		elif title == "Roll":
+			hdr.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		elif title == "O/G/A":
+			hdr.tooltip_text = "Ordinary / Good / Amazing"
 		grid.add_child(hdr)
 
 	var groups := SkillViewHelpers.group_fx_powers(rows, ctx.rules)
@@ -699,7 +704,7 @@ func _add_power_grid_row(grid: GridContainer, item: Dictionary, is_broad: bool, 
 		var ord_val: int = AlternityNum.as_int(score.get("ordinary", 0))
 		var good_val: int = AlternityNum.as_int(score.get("good", 0))
 		var amaz_val: int = AlternityNum.as_int(score.get("amazing", 0))
-		score_lbl.text = "O %d / G %d / A %d" % [ord_val, good_val, amaz_val]
+		score_lbl.text = "%d/%d/%d" % [ord_val, good_val, amaz_val]
 		score_lbl.add_theme_color_override("font_color", palette.text)
 	else:
 		score_lbl.text = "-"
@@ -723,6 +728,23 @@ func _add_power_grid_row(grid: GridContainer, item: Dictionary, is_broad: bool, 
 	fx_cost_lbl.add_theme_font_size_override("font_size", Widgets.FONT_DETAIL)
 	fx_cost_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	grid.add_child(fx_cost_lbl)
+
+	# 7. Roll / Cast button
+	var is_perm_for_roll: bool = (not is_broad) and rules.fx.is_fx_skill_permanent(raw, item_name)
+	var roll_tip := "Always active — no roll needed." if is_perm_for_roll else ("Cast %s" % item_name)
+	var roll_btn := Widgets.flat_icon_button(ICON_ROLL, palette, Vector2(30, 26), roll_tip, true, 4)
+	roll_btn.name = "FxTabRollButton_" + item_name.replace(" ", "_")
+	roll_btn.disabled = is_broad or is_perm_for_roll or not ctx.can_roll() or not usable
+	roll_btn.pressed.connect(func(): _roll_power(item))
+	grid.add_child(roll_btn)
+
+
+func _roll_power(skill: Dictionary) -> void:
+	if ctx == null or ctx.checks == null or ctx.doc == null:
+		return
+	await ctx.checks.run(ctx.doc, skill)
+	if is_instance_valid(self):
+		save_requested.emit()
 
 
 func _open_detail(skill: Dictionary) -> void:

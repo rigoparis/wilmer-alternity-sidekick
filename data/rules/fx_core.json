@@ -837,6 +837,7 @@
       },
       "untrained": true,
       "fx_cost": 2,
+      "fx_cost_max": 3,
       "supplement": "beyond_science"
     },
     "Child of the earth mother": {
@@ -851,6 +852,7 @@
       "source": "Beyond Science: A Guide to FX, pg. 41",
       "untrained": true,
       "fx_cost": 1,
+      "fx_cost_max": 5,
       "supplement": "beyond_science"
     },
     "Circle of the thousand broken angles": {
@@ -870,6 +872,7 @@
       "source": "Beyond Science: A Guide to FX, pg. 38",
       "untrained": true,
       "fx_cost": 1,
+      "fx_cost_max": 5,
       "supplement": "beyond_science"
     },
     "Clamor": {

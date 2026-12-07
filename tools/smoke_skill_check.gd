@@ -28,6 +28,7 @@ func _init() -> void:
 	_test_unrollable_checks()
 	_test_round_trip()
 	_test_description()
+	_test_ability_feat_checks()
 
 	finish()
 
@@ -237,3 +238,55 @@ func _test_description() -> void:
 	var plain := Check.call_for("Awareness", 0)
 	check_false(plain.describe().contains("step"), "an unmodified check mentions no steps")
 	check_eq(plain.describe(), "Awareness", "and is just the skill")
+
+
+func _test_ability_feat_checks() -> void:
+	var hero := _hero()
+	hero["abilities"]["STR"] = 13
+	hero["abilities"]["WIL"] = 11
+
+	var feats: Array = _rules.feat_check_skills()
+	check_eq(feats.size(), 6, "all six abilities expose feat check descriptors")
+
+	var str_feat: Dictionary = _rules.feat_check_skill("STR")
+	check_true(_rules.is_feat_check_skill(str_feat), "feat skill is tagged as type=feat")
+	check_eq(_rules.skill_label(str_feat), "Strength Feat Check", "feat skill label names the ability")
+
+	var str_id := AlternityNum.as_int(str_feat.get("id", -1), -1)
+	check_true(str_id > 0, "feat skill has a positive virtual id for wire and shortcut tracking")
+	check_eq(
+		_rules.skill_label(_rules.get_skill_by_id(str_id)),
+		"Strength Feat Check",
+		"get_skill_by_id resolves virtual feat check ids"
+	)
+	check_false(
+		_rules.skills_by_id.has(str_id),
+		"feat check ids stay out of the purchasable skill catalog"
+	)
+
+	var score: Dictionary = _rules.skill_score(hero, str_feat)
+	check_true(bool(score.get("usable", false)), "feat check is usable")
+	check_eq(AlternityNum.as_int(score.get("ordinary", 0)), 13, "feat ordinary equals effective ability")
+	check_eq(AlternityNum.as_int(score.get("good", 0)), 6, "feat good is floor(ability / 2)")
+	check_eq(AlternityNum.as_int(score.get("amazing", 0)), 3, "feat amazing is floor(ability / 4)")
+	check_eq(AlternityNum.as_int(score.get("step", 0)), 1, "base feat check carries +1 step (+d4)")
+	check_eq(String(score.get("die", "")), "+d4", "base feat check die is +d4")
+	check_true(score.get("step_breakdown", []).size() >= 1, "feat check includes step_breakdown")
+
+	# Mortal damage adds +1 step to feat checks too.
+	hero["damage"]["mortal"] = 1
+	var hurt_score: Dictionary = _rules.skill_score(hero, str_feat)
+	check_eq(AlternityNum.as_int(hurt_score.get("step", 0)), 2, "mortal damage adds +1 step to feat check")
+	check_eq(String(hurt_score.get("die", "")), "+d6", "hurt feat check die steps up to +d6")
+
+	# GM calls a Will feat check by id; player resolves its own score via get_skill_by_id.
+	var wil_feat: Dictionary = _rules.feat_check_skill("WIL")
+	var wil_id := AlternityNum.as_int(wil_feat.get("id", -1), -1)
+	var called := Check.call_for(_rules.skill_label(wil_feat), 1, "resist fear", wil_id)
+	var restored := Check.from_dict(JSON.parse_string(JSON.stringify(called.to_dict())))
+	var looked_up: Dictionary = _rules.get_skill_by_id(restored.skill_id)
+	check_true(_rules.is_feat_check_skill(looked_up), "wire round-trip resolves back to feat check")
+	check_true(restored.accept(_rules.skill_score(hero, looked_up)), "player accepts GM-called feat check")
+	check_eq(restored.ordinary, 11, "accepted feat check uses player's WIL score")
+	check_eq(restored.player_step, 2, "accepted feat check carries base +1 plus mortal +1")
+	check_eq(restored.total_step(), 3, "total step nets player and GM halves")

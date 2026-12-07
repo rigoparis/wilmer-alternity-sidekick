@@ -39,6 +39,7 @@ func configure(props: Dictionary) -> void:
 	Widgets.muted_text(body, String(_skill.get("description", "")), _palette, Widgets.FONT_DETAIL)
 	var rank := rules.fx.fx_skill_rank(character, skill_name)
 	var support := FxEffects.can_target_ally(skill_name) and FxEffects.target_limit(skill_name, rank) > 0
+	var self_heal := FxEffects.can_self_heal(skill_name)
 	var recipients: Array = props.get("targets", []) if support else []
 	var selected := String(props.get("target_id", ""))
 	var limit := FxEffects.target_limit(skill_name, rank)
@@ -66,7 +67,8 @@ func configure(props: Dictionary) -> void:
 					_targets.append(target)
 				else:
 					_targets.erase(target))
-		var tracks := FxEffects.healing_tracks(skill_name, rules.fx.fx_skill_rank(character, skill_name))
+	if support or self_heal:
+		var tracks := FxEffects.healing_tracks(skill_name, rank)
 		if not tracks.is_empty():
 			Widgets.text(body, "Damage to heal", _palette)
 			var choice := OptionButton.new()
@@ -76,6 +78,12 @@ func configure(props: Dictionary) -> void:
 			_track = String(tracks[0])
 			choice.item_selected.connect(func(index: int): _track = String(tracks[index]))
 			body.add_child(choice)
+	var self_cost := FxEffects.caster_self_damage(skill_name, maxi(1, _targets.size()))
+	if not self_cost.is_empty():
+		var cost_track := String(self_cost.get("track", "")).capitalize()
+		var cost_pts := AlternityNum.as_int(self_cost.get("points", 0))
+		var cost_note := "Caster cost: %d %s per recipient on success." % [cost_pts, cost_track] if skill_name.to_lower() == "battle spirits" else "Caster cost: %d %s on success." % [cost_pts, cost_track]
+		Widgets.muted_text(body, cost_note, _palette, Widgets.FONT_CAPTION)
 	var cost := rules.fx.fx_activation_cost(character, skill_name)
 	var base_cost := AlternityNum.as_int(cost.get("total", 0))
 	Widgets.text(body, "Activation: %d FX energy (spent even if the check fails)." % base_cost, _palette)

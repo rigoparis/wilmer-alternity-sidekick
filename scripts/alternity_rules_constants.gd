@@ -196,6 +196,19 @@ const ABILITY_NAMES := {
 	"PER": "Personality",
 }
 
+## Virtual skill IDs for raw Ability Feat Checks (Player's Handbook p. 63).
+## Kept outside the catalog ID space and omitted from `skills` / `broad_skills`
+## so budgets and catalogs never treat them as purchasable skills, while wire
+## checks, GM shortcuts, and `get_skill_by_id()` resolve them seamlessly.
+const FEAT_CHECK_IDS := {
+	"STR": 99001,
+	"DEX": 99002,
+	"CON": 99003,
+	"INT": 99004,
+	"WIL": 99005,
+	"PER": 99006,
+}
+
 const AGE_CATEGORIES := [
 	{"id": "young_adult", "name": "Young Adult", "summary": "Standard starting age. No ability modifiers."},
 	{"id": "adolescent", "name": "Adolescent", "summary": "-1 STR, +1 DEX, -1 INT, -1 WIL."},

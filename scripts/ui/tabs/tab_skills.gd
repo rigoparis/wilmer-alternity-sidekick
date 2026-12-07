@@ -9,6 +9,8 @@ extends SheetTab
 ##
 
 const DETAIL_ROUTE := preload("res://scenes/ui/routes/skill_detail_route.tscn")
+const CUSTOM_SKILL_ROUTE := preload("res://scenes/ui/routes/custom_skill_route.tscn")
+const CONFIRM_ROUTE := preload("res://scenes/ui/routes/confirm_route.tscn")
 
 var _budget_host: Container
 var _tracker_host: Container
@@ -150,6 +152,29 @@ func _set_editing_skills(editing: bool) -> void:
 		layout_changed.emit()
 
 
+func _build_panel_header_actions() -> Control:
+	var toggle_btn := Widgets.edit_toggle_button(_editing_skills, ctx.palette)
+	toggle_btn.pressed.connect(func(): _set_editing_skills(not _editing_skills))
+	if picker_mode() != SkillPicker.Mode.NORMAL:
+		return toggle_btn
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", Widgets.GAP_TIGHT)
+
+	var custom_btn := Button.new()
+	custom_btn.name = "AddCustomSkillButton"
+	custom_btn.text = "+ Custom"
+	custom_btn.tooltip_text = "Add a custom broad or specialty skill"
+	custom_btn.custom_minimum_size = Vector2(0, 34)
+	custom_btn.add_theme_stylebox_override("normal", Widgets.flat_style(ctx.palette.surface_soft, ctx.palette.accent, 6))
+	custom_btn.add_theme_color_override("font_color", ctx.palette.accent)
+	custom_btn.pressed.connect(_open_custom_skill_dialog)
+	row.add_child(custom_btn)
+
+	row.add_child(toggle_btn)
+	return row
+
+
 func _render_skills_panel_desktop(host: Container) -> void:
 	for child in host.get_children():
 		child.hide()
@@ -159,11 +184,8 @@ func _render_skills_panel_desktop(host: Container) -> void:
 	var rows := _selected_skills_rows()
 	var term := "Powers" if picker_mode() == SkillPicker.Mode.PSIONIC else "Skills"
 
-	var toggle_btn := Widgets.edit_toggle_button(_editing_skills, ctx.palette)
-	toggle_btn.pressed.connect(func(): _set_editing_skills(not _editing_skills))
-
 	var title := "%s Catalog" % term if _editing_skills else "Selected %s (%d)" % [term, rows.size()]
-	var box := Widgets.section_with_action(host, title, toggle_btn, ctx.palette)
+	var box := Widgets.section_with_action(host, title, _build_panel_header_actions(), ctx.palette)
 	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	Widgets.expand_section(box)
 
@@ -207,11 +229,8 @@ func _render_skills_panel_mobile(host: Container) -> void:
 	var rows := _selected_skills_rows()
 	var term := "Powers" if picker_mode() == SkillPicker.Mode.PSIONIC else "Skills"
 
-	var toggle_btn := Widgets.edit_toggle_button(_editing_skills, ctx.palette)
-	toggle_btn.pressed.connect(func(): _set_editing_skills(not _editing_skills))
-
 	var title := "%s Catalog" % term if _editing_skills else "Selected %s (%d)" % [term, rows.size()]
-	var box := Widgets.section_with_action(host, title, toggle_btn, ctx.palette)
+	var box := Widgets.section_with_action(host, title, _build_panel_header_actions(), ctx.palette)
 
 	if _editing_skills:
 		_picker = SkillPicker.new()
@@ -461,6 +480,23 @@ func _build_budget(container: Container) -> void:
 	var sp_left := AlternityNum.as_int(summary.get("skill_points_remaining", 0))
 	Widgets.progress_metric(box, "Skill points", sp_used, sp_used + sp_left, palette)
 
+	var skill_sp := AlternityNum.as_int(summary.get("skill_purchase_points_used", 0))
+	if sp_used != skill_sp:
+		var parts: Array = []
+		if skill_sp > 0:
+			parts.append("%d skills" % skill_sp)
+		var perk_sp := AlternityNum.as_int(summary.get("perk_points_used", 0))
+		if perk_sp > 0:
+			parts.append("%d perks" % perk_sp)
+		var ach_sp := AlternityNum.as_int(summary.get("achievement_benefit_points_used", 0))
+		if ach_sp > 0:
+			parts.append("%d achievements" % ach_sp)
+		var other_sp := sp_used - skill_sp - perk_sp - ach_sp
+		if other_sp > 0:
+			parts.append("%d other" % other_sp)
+		if not parts.is_empty():
+			Widgets.muted_text(box, "Shared pool: " + ", ".join(parts) + ".", palette, Widgets.FONT_CAPTION)
+
 	var broad_used := AlternityNum.as_int(summary.get("broad_skills_used", 0))
 	var broad_left := AlternityNum.as_int(summary.get("broad_skills_remaining", 0))
 	Widgets.progress_metric(box, "Broad skills", broad_used, broad_used + broad_left, palette)
@@ -483,6 +519,24 @@ func _build_budget(container: Container) -> void:
 
 
 
+func _open_custom_skill_dialog() -> void:
+	if ctx == null or ctx.router == null or ctx.doc == null or ctx.rules == null:
+		return
+	var created = await ctx.router.push(CUSTOM_SKILL_ROUTE, {
+		"palette": ctx.palette,
+		"rules": ctx.rules,
+		"character": ctx.doc.raw(),
+	})
+	if not is_instance_valid(self) or ctx == null or ctx.doc == null or ctx.rules == null:
+		return
+	if typeof(created) != TYPE_DICTIONARY or created.is_empty():
+		return
+	var rules: AlternityRules = ctx.rules
+	ctx.doc.apply(CharacterDoc.ALL, func(c):
+		rules.add_custom_skill(c, created, true))
+	save_requested.emit()
+
+
 func _open_detail(skill: Dictionary) -> void:
 	if ctx.router == null:
 		return
@@ -490,17 +544,42 @@ func _open_detail(skill: Dictionary) -> void:
 	# skill_detail resolves rank, cost and rule notes for this character, which
 	# is richer than the bare catalog record.
 	var detail: Dictionary = rules.skill_detail(skill, ctx.doc.raw())
+	var is_custom: bool = rules.is_custom_skill(skill)
 	var answer = await ctx.router.push(DETAIL_ROUTE, {
 		"palette": ctx.palette,
 		"data": detail,
-		"title": String(detail.get("name", rules.skill_label(skill))),
+		"title": String(detail.get("name", rules.skill_label(skill, ctx.doc.raw()))),
 		"skill": skill,
 		"can_roll": ctx.can_roll(),
+		"can_delete": is_custom,
 	})
 	if not is_instance_valid(self):
+		return
+	if typeof(answer) != TYPE_DICTIONARY:
+		return
+	if bool(answer.get("delete", false)):
+		var target_skill: Dictionary = answer.get("skill", skill)
+		var target_id: int = AlternityNum.as_int(target_skill.get("id", -1), -1)
+		if target_id >= AlternityRules.CUSTOM_SKILL_ID_BASE:
+			var confirm_msg := "Remove custom skill \"%s\" from this hero?" % String(target_skill.get("name", "Custom Skill"))
+			if String(target_skill.get("type", "")) == "broad":
+				confirm_msg += " Any custom specialties under this broad skill will also be removed."
+			var confirmed = await ctx.router.push(CONFIRM_ROUTE, {
+				"palette": ctx.palette,
+				"title": "Delete custom skill?",
+				"message": confirm_msg,
+				"confirm_text": "Delete",
+				"cancel_text": "Keep",
+				"destructive": true,
+			})
+			if not is_instance_valid(self) or confirmed != true:
+				return
+			ctx.doc.apply(CharacterDoc.ALL, func(c):
+				rules.remove_custom_skill(c, target_id))
+			save_requested.emit()
 		return
 	# The detail view closes asking to roll rather than rolling itself: it is a
 	# reference page, and a page that reached for the tray would need the runner,
 	# the transport and the character it deliberately does not have.
-	if typeof(answer) == TYPE_DICTIONARY and bool(answer.get("roll", false)):
+	if bool(answer.get("roll", false)):
 		await ctx.checks.run(ctx.doc, answer.get("skill", skill))

@@ -274,11 +274,19 @@ func best_absorption(rolls: Array) -> int:
 ## unaware, immobilised or unconscious is not resisting -- which is most of why
 ## surprise and a rear attack are so much better than the step bonuses alone
 ## suggest. Source: Player's Handbook p. 32.
+## Passive ranged barrier penalty (e.g. Energy Spiral rank 4) that applies to
+## all incoming ranged attacks regardless of whether the target is aware or pinned.
+func ranged_barrier_step(target: Dictionary, is_melee: bool) -> int:
+	return 0 if is_melee else FxEffects.modifier(target, "ranged_resistance")
+
+
 func resistance_step(target: Dictionary, is_melee: bool, target_aware: bool = true) -> int:
+	var barrier := ranged_barrier_step(target, is_melee)
 	if not target_aware:
-		return 0
+		return barrier
 	var ability := "STR" if is_melee else "DEX"
-	return AlternityNum.as_int(_get_parent().character_resistance_modifier(target, ability))
+	var base := AlternityNum.as_int(_get_parent().character_resistance_modifier(target, ability))
+	return base + barrier
 
 
 ## What a dodge is worth, by how well it was rolled.
@@ -372,14 +380,14 @@ func target_defence(
 ) -> Dictionary:
 	if pinned:
 		return {
-			"resistance_step": 0,
+			"resistance_step": ranged_barrier_step(target, is_melee),
 			"can_dodge": false,
 			"can_parry": false,
 			"reason": "Pinned: immobilised, so nothing is resisted and nothing is dodged.",
 		}
 	if not sees_attacker:
 		return {
-			"resistance_step": 0,
+			"resistance_step": ranged_barrier_step(target, is_melee),
 			"can_dodge": false,
 			"can_parry": false,
 			"reason": "They never saw it coming.",

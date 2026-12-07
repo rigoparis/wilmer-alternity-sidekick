@@ -270,13 +270,27 @@ func _apply_campaign_rules() -> Dictionary:
 		var wanted := bool(table_rules.get(rule_id, false))
 		if bool(doc.raw().get("optional_rules", {}).get(rule_id, false)) != wanted:
 			applied[rule_id] = wanted
-	if not applied.is_empty():
+	var applied_supps := {}
+	var table_supps := transport.campaign_supplements()
+	if not table_supps.is_empty():
+		for supp in AlternityRules.SUPPLEMENTS:
+			var supp_id := String(supp.get("id", ""))
+			if supp_id.is_empty():
+				continue
+			var wanted := bool(table_supps.get(supp_id, bool(supp.get("default", false))))
+			if rules.supplement_enabled(doc.raw(), supp_id) != wanted:
+				applied_supps[supp_id] = wanted
+	if not applied.is_empty() or not applied_supps.is_empty():
 		_apply_without_auto_sync(CharacterDoc.ALL, func(character):
 			for rule_id in applied:
-				rules.set_optional_rule(character, String(rule_id), applied[rule_id]))
+				rules.set_optional_rule(character, String(rule_id), applied[rule_id])
+			for supp_id in applied_supps:
+				rules.set_supplement(character, String(supp_id), applied_supps[supp_id]))
 
-	if not applied.is_empty() and store != null:
+	if (not applied.is_empty() or not applied_supps.is_empty()) and store != null:
 		store.save(doc)
+	for supp_id in applied_supps:
+		applied["supplement:" + String(supp_id)] = applied_supps[supp_id]
 	return applied
 
 

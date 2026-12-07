@@ -1922,19 +1922,34 @@ func _render_feed() -> void:
 	# and scrolling to the bottom of a year of play to find it is absurd.
 	recent.reverse()
 	for event in recent:
+		var has_dice: bool = String(event.get("kind", "")) in [CampaignSession.EVENT_ROLL, CampaignSession.EVENT_ATTACK]
+		var line_host: Container = _feed_list
+		if has_dice:
+			var entry_row := HBoxContainer.new()
+			entry_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			entry_row.add_theme_constant_override("separation", Widgets.GAP_ROW)
+			_feed_list.add_child(entry_row)
+			line_host = entry_row
 		var row := Label.new()
 		row.text = _describe_event(event)
 		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		row.custom_minimum_size = Vector2(1, 0)
 		row.add_theme_color_override("font_color", _palette.text)
 		row.add_theme_font_size_override("font_size", Widgets.FONT_DETAIL)
-		_feed_list.add_child(row)
-		if String(event.get("kind", "")) in [CampaignSession.EVENT_ROLL, CampaignSession.EVENT_ATTACK, CampaignSession.EVENT_CHECK]:
-			var details := _small_button("Dice", _open_roll_detail.bind(event))
-			details.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-			details.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-			_feed_list.add_child(details)
+		line_host.add_child(row)
+		if has_dice:
+			var details := Widgets.flat_icon_button(
+				preload("res://assets/dice-d20.svg"),
+				_palette,
+				Vector2(30, 30),
+				"View dice rolled",
+				true,
+				5
+			)
+			details.pressed.connect(_open_roll_detail.bind(event))
+			line_host.add_child(details)
 
 
 ## One line of log, readable without knowing the payload shape.
@@ -2172,9 +2187,10 @@ func _on_table_award_pressed() -> void:
 	var amount := AlternityNum.as_int(result.get("amount", 0))
 	if amount <= 0:
 		return
-	_session.award_table_ap(amount, String(result.get("reason", CampaignSession.AP_REASON_COMPLETION)))
+	var awarded := _session.award_table_ap(amount, String(result.get("reason", CampaignSession.AP_REASON_COMPLETION)))
 	_store.save(_session)
-	_broadcast_recent()
+	if _host != null:
+		_host.broadcast_events(awarded)
 	refresh()
 
 
@@ -2262,11 +2278,18 @@ func _on_settings_pressed() -> void:
 		"optional_rules":
 			var edits = await _router.push(preload("res://scenes/ui/routes/optional_rules_route.tscn"), {
 				"palette": _palette, "rules": _rules, "table_settings": true,
-				"character": {"optional_rules": _session.get_campaign_optional_rules()}})
+				"character": {
+					"optional_rules": _session.get_campaign_optional_rules(),
+					"supplements": _session.get_campaign_supplements(),
+				}})
 			if not is_instance_valid(self) or not edits is Dictionary:
 				return
 			for rule_id in edits.get("rules", {}):
 				_session.set_campaign_optional_rule(String(rule_id), bool(edits["rules"][rule_id]))
+			for supp_id in edits.get("supplements", {}):
+				_session.set_campaign_supplement(String(supp_id), bool(edits["supplements"][supp_id]))
+			if _host != null:
+				_host.sync_npc_campaign_rules()
 			_store.save(_session)
 			if _host != null:
 				_host.send_roster()
@@ -2421,9 +2444,12 @@ func _render_npcs() -> void:
 
 func _add_npc() -> void:
 	var doc := CharacterDoc.new(_rules)
-	doc.apply([CharacterDoc.META, CharacterDoc.OPTIONAL_RULES], func(c):
+	doc.apply([CharacterDoc.META, CharacterDoc.OPTIONAL_RULES, CharacterDoc.SUPPLEMENTS], func(c):
 		c["hero_name"] = "New NPC"
-		c["optional_rules"].merge(_session.get_campaign_optional_rules(), true))
+		c["optional_rules"].merge(_session.get_campaign_optional_rules(), true)
+		var table_supps := _session.get_campaign_supplements()
+		for supp_id in table_supps:
+			_rules.set_supplement(c, String(supp_id), bool(table_supps[supp_id])))
 	var id := _session.add_npc(doc.to_dict())
 	_store.save(_session)
 	await _open_npc(id)

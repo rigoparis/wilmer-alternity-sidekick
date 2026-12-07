@@ -80,6 +80,9 @@ var events: Array = []
 ## Campaign-level optional rules set by the GM and synced to all players at the table.
 var optional_rules: Dictionary = {}
 
+## Campaign-level supplement books ("Books in play") set by the GM and synced to all players.
+var supplements: Dictionary = {}
+
 ## The fight in progress, as a serialised ActionRound, or {} when there is none.
 ##
 ## Kept on the campaign rather than on the GM's screen because it is table state,
@@ -121,6 +124,16 @@ func _init(name: String = "New Campaign") -> void:
 	display_name = name
 	created_at = int(Time.get_unix_time_from_system())
 	optional_rules = {}
+	supplements = _default_supplements()
+
+
+static func _default_supplements() -> Dictionary:
+	var out := {}
+	for entry in AlternityRules.SUPPLEMENTS:
+		var supp_id := String(entry.get("id", ""))
+		if not supp_id.is_empty():
+			out[supp_id] = bool(entry.get("default", false))
+	return out
 
 
 ## Random identifier, used for both campaigns and players.
@@ -804,13 +817,16 @@ func award_ap(player_id: String, amount: int, reason: String = AP_REASON_COMPLET
 ## caller that ignores the result awards nothing rather than the wrong thing.
 func award_table_ap(amount: int, reason: String = AP_REASON_COMPLETION) -> Array:
 	var events_out: Array = []
-	if not AP_TABLE_REASONS.has(reason):
-		push_warning("CampaignSession: %s is awarded to one player, not the table" % reason)
+	var trimmed := reason.strip_edges()
+	if trimmed.is_empty():
+		trimmed = AP_REASON_COMPLETION
+	if trimmed in [AP_REASON_ROLEPLAYING, AP_REASON_HEROISM]:
+		push_warning("CampaignSession: %s is awarded to one player, not the table" % trimmed)
 		return events_out
 	for seat in seats:
 		var pid := String(seat.get("player_id", ""))
 		if not pid.is_empty() and not bool(seat.get("is_gm", false)):
-			events_out.append(award_ap(pid, amount, reason))
+			events_out.append(award_ap(pid, amount, trimmed))
 	return events_out
 
 
@@ -855,6 +871,19 @@ func set_campaign_optional_rule(rule_id: String, enabled: bool) -> void:
 
 func get_campaign_optional_rules() -> Dictionary:
 	return optional_rules.duplicate(true)
+
+
+func set_campaign_supplement(supplement_id: String, enabled: bool) -> void:
+	if supplements.is_empty():
+		supplements = _default_supplements()
+	supplements[supplement_id] = enabled
+
+
+func get_campaign_supplements() -> Dictionary:
+	var out := _default_supplements()
+	for supp_id in supplements:
+		out[String(supp_id)] = bool(supplements[supp_id])
+	return out
 
 
 # --- Persistence -----------------------------------------------------------
@@ -924,6 +953,7 @@ func to_dict() -> Dictionary:
 		"staged_npc_attacks": staged_npc_attacks.duplicate(true),
 		"events": events.duplicate(true),
 		"optional_rules": optional_rules.duplicate(true),
+		"supplements": get_campaign_supplements(),
 		"check_counts": check_counts.duplicate(true),
 		"active_round": active_round.duplicate(true),
 		"pending_check_requests": pending_check_requests.duplicate(true),
@@ -952,6 +982,12 @@ static func from_dict(data: Dictionary) -> CampaignSession:
 
 	var rules_data = data.get("optional_rules", {})
 	session.optional_rules = rules_data.duplicate(true) if typeof(rules_data) == TYPE_DICTIONARY else {}
+
+	var supp_data = data.get("supplements", {})
+	session.supplements = _default_supplements()
+	if typeof(supp_data) == TYPE_DICTIONARY:
+		for supp_id in supp_data:
+			session.supplements[String(supp_id)] = bool(supp_data[supp_id])
 
 	var counts = data.get("check_counts", {})
 	session.check_counts = counts.duplicate(true) if typeof(counts) == TYPE_DICTIONARY else {}

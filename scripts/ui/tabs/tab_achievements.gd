@@ -140,8 +140,15 @@ func _build_purchased_row(parent: Container, entry: Dictionary) -> void:
 	if not summary_text.is_empty():
 		Widgets.muted_text(col, summary_text, palette, Widgets.FONT_CAPTION)
 
+	var sp_cost := AlternityNum.as_int(entry.get("cost", 0))
+	var ap_cost := AlternityNum.as_int(entry.get("ap_cost", 0))
 	var cost := Label.new()
-	cost.text = "%d SP" % AlternityNum.as_int(entry.get("cost", 0))
+	if ap_cost > 0:
+		cost.text = "%d AP" % ap_cost
+	elif bool(entry.get("gm_given", false)) and sp_cost == 0:
+		cost.text = "GM"
+	else:
+		cost.text = "%d SP" % sp_cost
 	cost.add_theme_color_override("font_color", palette.accent)
 	cost.add_theme_font_size_override("font_size", Widgets.FONT_DETAIL)
 	row.add_child(cost)
@@ -282,6 +289,9 @@ func _budget_text(selected_ids: Array) -> String:
 		if parts.size() > 2:
 			target_value = AlternityNum.as_int(parts[2])
 		pending += rules.achievements.achievement_purchase_cost(raw, achievement, target_value)
+		var effect: Dictionary = achievement.get("effect", {})
+		if String(effect.get("type", "")) == "remove_flaw":
+			pending += max(0, target_value)
 
 	var remaining := available - pending
 	return "Available %d SP  -  %d selected  =  %d SP remaining" % [available, pending, remaining]

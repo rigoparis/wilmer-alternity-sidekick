@@ -112,6 +112,7 @@ func setup(ctx: SheetContext, store: CharacterStore) -> void:
 		_ctx.table.attack_arrived.connect(_on_table_attack_arrived)
 		_ctx.table.attack_resolved.connect(_on_table_attack_resolved)
 		_ctx.table.ap_applied.connect(_on_table_ap_applied)
+		_ctx.table.buff_applied.connect(_on_table_buff_applied)
 		_ctx.table.scene_ended.connect(_on_table_scene_ended)
 		_ctx.table.trouble.connect(_on_table_trouble)
 		_ctx.table.round_changed.connect(_on_table_round_changed)
@@ -143,6 +144,7 @@ func _exit_tree() -> void:
 			[_ctx.table.attack_arrived, _on_table_attack_arrived],
 			[_ctx.table.attack_resolved, _on_table_attack_resolved],
 			[_ctx.table.ap_applied, _on_table_ap_applied],
+			[_ctx.table.buff_applied, _on_table_buff_applied],
 			[_ctx.table.scene_ended, _on_table_scene_ended],
 			[_ctx.table.trouble, _on_table_trouble],
 			[_ctx.table.round_changed, _on_table_round_changed],
@@ -611,7 +613,7 @@ func _on_banner_roll_pressed() -> void:
 		BannerType.CALLED_CHECK:
 			if _current_banner_check != null and _ctx != null and _ctx.checks != null:
 				var check := _current_banner_check
-				var skill := _ctx.rules.get_skill_by_id(check.skill_id) if _ctx.rules != null else {}
+				var skill := _ctx.rules.get_skill_by_id(check.skill_id, _ctx.doc.raw()) if (_ctx.rules != null and _ctx.doc != null) else {}
 				var rolled = await _ctx.checks.run_called(check, _ctx.doc, skill)
 				if rolled != null and _ctx.table != null:
 					_ctx.table.resolve_called_check(check)
@@ -796,6 +798,24 @@ func _on_table_ap_applied(amount: int, reason: String) -> void:
 		else:
 			msg = "The GM awarded you %d achievement point%s -- \"%s\"! Added to your hero." % [amount, s, reason]
 	notify_character_change(ICON_DICE, msg, "View Achievements", "achievements", false, amount)
+
+
+func _on_table_buff_applied(buff: Dictionary) -> void:
+	var caster := String(buff.get("caster_name", "An ally")).strip_edges()
+	if caster.is_empty():
+		caster = "An ally"
+	var skill_name := String(buff.get("skill_name", "an FX power")).strip_edges()
+	var degree := String(buff.get("degree", "")).strip_edges()
+	var deg_note := " (%s)" % degree if not degree.is_empty() else ""
+	var msg: String
+	if FxEffects.canonical_name(skill_name) == "Fortitude":
+		msg = "%s cast Fortitude%s on you — temporary durability boxes added!" % [caster, deg_note]
+	elif FxEffects.canonical_name(skill_name) in FxEffects.HEALING:
+		var track := String(buff.get("track", "damage")).capitalize()
+		msg = "%s healed your %s with %s%s." % [caster, track, skill_name, deg_note]
+	else:
+		msg = "%s cast %s%s on you." % [caster, skill_name, deg_note]
+	notify_character_change(ICON_DICE, msg, "View Summary", "summary", false)
 
 
 func _on_table_scene_ended(stun_cleared: int) -> void:
@@ -1155,11 +1175,12 @@ func _open_optional_rules() -> void:
 		return
 	if _ctx.table != null:
 		_ctx.table.apply_campaign_rules()
+	var locked := _ctx.is_rules_locked()
 	var changed = await _ctx.router.push(OPTIONAL_RULES_ROUTE, {
 		"palette": _ctx.palette,
 		"rules": _ctx.rules,
 		"character": _ctx.doc.raw(),
-		"table_locked": _ctx.table != null,
+		"table_locked": locked,
 	})
 	if not is_instance_valid(self) or typeof(changed) != TYPE_DICTIONARY or changed.is_empty():
 		return
@@ -1167,9 +1188,9 @@ func _open_optional_rules() -> void:
 	# Optional rules move skill budgets and ability limits, and a supplement moves
 	# whole catalogs, so this invalidates the whole sheet rather than one section.
 	var rules: AlternityRules = _ctx.rules
+	if locked:
+		return
 	var rule_changes: Dictionary = changed.get("rules", {})
-	if _ctx.table != null:
-		rule_changes = {}
 	var supplement_changes: Dictionary = changed.get("supplements", {})
 	_ctx.doc.apply(CharacterDoc.ALL, func(c):
 		for rule_id in rule_changes:

@@ -12,6 +12,7 @@ extends SheetTab
 ##
 
 const DETAIL_ROUTE := preload("res://scenes/ui/routes/skill_detail_route.tscn")
+const ICON_ROLL := preload("res://assets/dice-d20.svg")
 const ABILITIES := ["STR", "DEX", "CON", "INT", "WIL", "PER"]
 
 ## Damage tracks, in the order they are marked off.
@@ -87,6 +88,8 @@ func _update_damage_in_place() -> void:
 		return
 	var raw := ctx.doc.raw()
 	var damage: Dictionary = raw.get("damage", {})
+	var temp_dur: Dictionary = raw.get("temporary_durability", {})
+	var temp_source := String(temp_dur.get("source", ""))
 
 	for track in TRACKS:
 		var tracker: DamageTrack = _damage_trackers.get(track)
@@ -94,6 +97,9 @@ func _update_damage_in_place() -> void:
 			var track_val := AlternityNum.as_int(damage.get(track, 0))
 			if tracker.value() != track_val:
 				tracker.set_value(track_val)
+			var temp_max := AlternityNum.as_int(temp_dur.get("max_" + track, 0))
+			var temp_used := AlternityNum.as_int(temp_dur.get(track, 0))
+			tracker.set_temp(temp_used, temp_max, temp_source)
 
 	var recovery_state := [
 		AlternityNum.as_int(damage.get("fatigue", 0)),
@@ -139,7 +145,7 @@ func build(container: Container) -> void:
 		SummarySkillsFxSection.build_fx(left, ctx, _roll_skill, _open_detail)
 
 		_build_damage(right, summary)
-		SummaryCombatSection.build(right, ctx, summary)
+		SummaryCombatSection.build(right, ctx, summary, _roll_skill)
 		SummaryTraitsSection.build_perks_flaws(right, ctx)
 		SummaryTraitsSection.build_cybertech(right, ctx)
 		SummaryTraitsSection.build_mutations(right, ctx, _open_mutation_detail)
@@ -148,7 +154,7 @@ func build(container: Container) -> void:
 	else:
 		_build_core_panel(container, summary)
 		_build_damage(container, summary)
-		SummaryCombatSection.build(container, ctx, summary)
+		SummaryCombatSection.build(container, ctx, summary, _roll_skill)
 		SummarySkillsFxSection.build_skills(container, ctx, _roll_skill, _open_detail)
 		SummarySkillsFxSection.build_psionics(container, ctx, _roll_skill, _open_detail)
 		SummarySkillsFxSection.build_fx(container, ctx, _roll_skill, _open_detail)
@@ -219,17 +225,26 @@ func _build_abilities_content(box: Container, summary: Dictionary) -> void:
 	var base: Dictionary = raw.get("abilities", {})
 
 	var grid := GridContainer.new()
-	grid.columns = 4
+	grid.columns = 5
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	grid.add_theme_constant_override("h_separation", Widgets.GAP_SECTION)
+	grid.add_theme_constant_override("h_separation", Widgets.GAP_SECTION if ctx.is_wide_layout else Widgets.GAP_TIGHT)
 	grid.add_theme_constant_override("v_separation", Widgets.GAP_TIGHT)
 	box.add_child(grid)
 
-	for heading in ["Ability", "Score", "Untrained", "Resistance"]:
-		Widgets.table_cell(
-			grid, heading, palette, true,
-			HORIZONTAL_ALIGNMENT_LEFT if heading == "Ability" else HORIZONTAL_ALIGNMENT_RIGHT
-		)
+	var res_heading := "Resistance" if ctx.is_wide_layout else "RM"
+	for heading in ["Ability", "Score", "Untrained", res_heading, "Feat"]:
+		var align := HORIZONTAL_ALIGNMENT_RIGHT
+		if heading == "Ability":
+			align = HORIZONTAL_ALIGNMENT_LEFT
+		elif heading == "Feat":
+			align = HORIZONTAL_ALIGNMENT_CENTER
+		var hdr := Widgets.table_cell(grid, heading, palette, true, align)
+		if heading == "Ability":
+			hdr.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		elif heading == "RM":
+			hdr.tooltip_text = "Resistance Modifier"
+		elif heading == "Feat":
+			hdr.tooltip_text = "Roll Ability Feat Check (+d4)"
 
 	for ability in ABILITIES:
 		var base_score := AlternityNum.as_int(base.get(ability, 0))
@@ -250,7 +265,35 @@ func _build_abilities_content(box: Container, summary: Dictionary) -> void:
 			),
 		]
 		for cell in cells:
-			(cell as Label).autowrap_mode = TextServer.AUTOWRAP_OFF
+			var lbl := cell as Label
+			lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
+			lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		(cells[0] as Label).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+		var feat_skill: Dictionary = rules.feat_check_skill(ability)
+		var feat_score: Dictionary = rules.feat_check_score(raw, ability)
+		var roll_btn := Widgets.flat_icon_button(
+			ICON_ROLL, palette, Vector2(34, 28),
+			"Roll %s (%d / %d / %d, %s)" % [
+				rules.skill_label(feat_skill),
+				AlternityNum.as_int(feat_score.get("ordinary", score)),
+				AlternityNum.as_int(feat_score.get("good", int(floor(score / 2.0)))),
+				AlternityNum.as_int(feat_score.get("amazing", int(floor(score / 4.0)))),
+				String(feat_score.get("die", "+d4")),
+			],
+			true, 4
+		)
+		roll_btn.name = "RollFeatButton_" + ability
+		roll_btn.disabled = not ctx.can_roll()
+		roll_btn.pressed.connect(func(): _roll_skill(feat_skill))
+		grid.add_child(roll_btn)
+
+	Widgets.muted_text(
+		box,
+		"Ability feat checks roll the full effective ability score at +d4.",
+		palette,
+		Widgets.FONT_CAPTION
+	)
 
 	var ability_spent := AlternityNum.as_int(summary.get("ability_total", 0))
 	var ability_target := AlternityNum.as_int(summary.get("ability_target", 60))
@@ -347,6 +390,8 @@ func _build_damage(container: Container, summary: Dictionary) -> void:
 	_render_shield(_shield_host, doc.raw().get("temporary_durability", {}))
 
 	_damage_trackers.clear()
+	var temp_dur: Dictionary = doc.raw().get("temporary_durability", {})
+	var temp_source := String(temp_dur.get("source", ""))
 	var dazed_enabled := rules.optional_rule_enabled(doc.raw(), "dazed")
 	for track in TRACKS:
 		var total := AlternityNum.as_int(durability.get(track, 0))
@@ -366,12 +411,37 @@ func _build_damage(container: Container, summary: Dictionary) -> void:
 		var tracker := DamageTrack.new()
 		box.add_child(tracker)
 		tracker.setup(palette, track.capitalize(), used, total, marker_index, marker_tooltip)
+		tracker.set_temp(
+			AlternityNum.as_int(temp_dur.get(track, 0)),
+			AlternityNum.as_int(temp_dur.get("max_" + track, 0)),
+			temp_source
+		)
 		tracker.value_changed.connect(func(value: int):
 			doc.apply([CharacterDoc.DAMAGE], func(c):
 				var tracks: Dictionary = c.get("damage", {})
 				tracks[track] = value
 				c["damage"] = tracks
 				rules.clamp_trackers(c))
+			save_requested.emit())
+		tracker.temp_value_changed.connect(func(value: int):
+			doc.apply([CharacterDoc.DAMAGE], func(c: Dictionary):
+				var t_dur: Dictionary = c.get("temporary_durability", {})
+				if t_dur.is_empty():
+					return
+				t_dur[track] = value
+				var s: int = AlternityNum.as_int(t_dur.get("stun", 0))
+				var w: int = AlternityNum.as_int(t_dur.get("wound", 0))
+				var m: int = AlternityNum.as_int(t_dur.get("mortal", 0))
+				var f: int = AlternityNum.as_int(t_dur.get("fatigue", 0))
+				var ms: int = AlternityNum.as_int(t_dur.get("max_stun", 0))
+				var mw: int = AlternityNum.as_int(t_dur.get("max_wound", 0))
+				var mm: int = AlternityNum.as_int(t_dur.get("max_mortal", 0))
+				var mf: int = AlternityNum.as_int(t_dur.get("max_fatigue", 0))
+				if s >= ms and w >= mw and m >= mm and f >= mf:
+					c.erase("temporary_durability")
+				else:
+					c["temporary_durability"] = t_dur
+			)
 			save_requested.emit())
 		_damage_trackers[track] = tracker
 
@@ -381,7 +451,7 @@ func _build_damage(container: Container, summary: Dictionary) -> void:
 	_render_recovery(_recovery_host, damage)
 
 
-## Temporary durability boxes (e.g. granted by Fortitude Vitality Shield).
+## Compact header banner for active temporary durability (boxes are appended inline onto each DamageTrack).
 func _render_shield(container: Container, temp: Dictionary) -> void:
 	for child in container.get_children():
 		child.hide()
@@ -402,17 +472,23 @@ func _render_shield(container: Container, temp: Dictionary) -> void:
 
 	var header := HBoxContainer.new()
 	header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_theme_constant_override("separation", Widgets.GAP_ROW)
 	container.add_child(header)
 
 	var source_name := String(temp.get("source", "Fortitude"))
 	var degree_str := String(temp.get("degree", ""))
-	var title_text := "Vitality Shield (%s - %s)" % [source_name, degree_str] if not degree_str.is_empty() else "Vitality Shield (%s)" % source_name
+	var caster_str := String(temp.get("caster_name", "")).strip_edges()
+	var title_text := "%s (%s)" % [source_name, degree_str] if not degree_str.is_empty() else source_name
+	if not caster_str.is_empty():
+		title_text += " from %s" % caster_str
+	title_text += " — bonus boxes added below"
 
 	var title_lbl := Label.new()
 	title_lbl.text = title_text
 	title_lbl.add_theme_color_override("font_color", palette.accent)
-	title_lbl.add_theme_font_size_override("font_size", Widgets.FONT_BODY)
+	title_lbl.add_theme_font_size_override("font_size", Widgets.FONT_CAPTION)
 	title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	title_lbl.custom_minimum_size = Vector2(1, 0)
 	header.add_child(title_lbl)
@@ -420,7 +496,7 @@ func _render_shield(container: Container, temp: Dictionary) -> void:
 	var dismiss_btn := Button.new()
 	dismiss_btn.text = "Dismiss"
 	dismiss_btn.tooltip_text = "Dismiss temporary durability (e.g. at end of scene)."
-	dismiss_btn.custom_minimum_size = Vector2(70, 26)
+	dismiss_btn.custom_minimum_size = Vector2(70, 28)
 	dismiss_btn.pressed.connect(func():
 		doc.apply([CharacterDoc.DAMAGE], func(c: Dictionary):
 			ctx.rules.fx.clear_temporary_durability(c)
@@ -428,38 +504,6 @@ func _render_shield(container: Container, temp: Dictionary) -> void:
 		save_requested.emit()
 	)
 	header.add_child(dismiss_btn)
-
-	for track in TRACKS:
-		var max_val: int = AlternityNum.as_int(temp.get("max_" + track, 0))
-		if max_val <= 0:
-			continue
-		var used_val: int = AlternityNum.as_int(temp.get(track, 0))
-
-		var tracker := DamageTrack.new()
-		container.add_child(tracker)
-		tracker.setup(palette, "Temp " + track.capitalize(), used_val, max_val)
-		tracker.value_changed.connect(func(value: int):
-			doc.apply([CharacterDoc.DAMAGE], func(c: Dictionary):
-				var t_dur: Dictionary = c.get("temporary_durability", {})
-				if t_dur.is_empty():
-					return
-				t_dur[track] = value
-				var s: int = AlternityNum.as_int(t_dur.get("stun", 0))
-				var w: int = AlternityNum.as_int(t_dur.get("wound", 0))
-				var m: int = AlternityNum.as_int(t_dur.get("mortal", 0))
-				var f: int = AlternityNum.as_int(t_dur.get("fatigue", 0))
-				var ms: int = AlternityNum.as_int(t_dur.get("max_stun", 0))
-				var mw: int = AlternityNum.as_int(t_dur.get("max_wound", 0))
-				var mm: int = AlternityNum.as_int(t_dur.get("max_mortal", 0))
-				var mf: int = AlternityNum.as_int(t_dur.get("max_fatigue", 0))
-				if s >= ms and w >= mw and m >= mm and f >= mf:
-					c.erase("temporary_durability")
-				else:
-					c["temporary_durability"] = t_dur
-			)
-			save_requested.emit()
-		)
-	Widgets.separator(container, palette)
 
 
 ## Downtime recovery checks, between sessions or during rest.

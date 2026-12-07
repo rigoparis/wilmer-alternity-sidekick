@@ -140,6 +140,7 @@ var _local_player_name: String = ""
 var _campaign_id: String = ""
 var _campaign_name: String = ""
 var _campaign_optional_rules: Dictionary = {}
+var _campaign_supplements: Dictionary = {}
 var _table_seats: Array = []
 var _since_seq: int = 0
 var _handshaken: bool = false
@@ -274,6 +275,7 @@ func leave() -> void:
 	_campaign_id = ""
 	_campaign_name = ""
 	_campaign_optional_rules.clear()
+	_campaign_supplements.clear()
 	_table_seats.clear()
 	_since_seq = 0
 	_reconnect_claims.clear()
@@ -328,6 +330,12 @@ func campaign_optional_rules() -> Dictionary:
 	if _session != null:
 		return _session.get_campaign_optional_rules()
 	return _campaign_optional_rules.duplicate(true)
+
+
+func campaign_supplements() -> Dictionary:
+	if _session != null:
+		return _session.get_campaign_supplements()
+	return _campaign_supplements.duplicate(true)
 
 
 ## Public view of table seats known to this connection.
@@ -415,7 +423,12 @@ func send_round(round_data: Dictionary) -> void:
 
 func send_roster() -> void:
 	if _role == Role.GM and _session != null:
-		_send_to_peer(MultiplayerPeer.TARGET_PEER_BROADCAST, {"kind": MSG_ROSTER, "seats": _session.public_seats(), "optional_rules": _session.get_campaign_optional_rules()})
+		_send_to_peer(MultiplayerPeer.TARGET_PEER_BROADCAST, {
+			"kind": MSG_ROSTER,
+			"seats": _session.public_seats(),
+			"optional_rules": _session.get_campaign_optional_rules(),
+			"supplements": _session.get_campaign_supplements(),
+		})
 
 
 ## Send a declared attack to the seat it lands on.
@@ -805,6 +818,7 @@ func _handle_hello(from_peer: int, message: Dictionary) -> void:
 		# and the starting skill budget, so a hero built without them is not
 		# merely differently configured -- their numbers are wrong for this table.
 		"optional_rules": _session.get_campaign_optional_rules(),
+		"supplements": _session.get_campaign_supplements(),
 		"seats": _session.public_seats(),
 		# Current state belongs in the welcome, not in a later broadcast. A
 		# returning player is not fully reconnected until they know the fight the
@@ -925,6 +939,8 @@ func _handle_as_client(message: Dictionary) -> void:
 		MSG_ROSTER:
 			if message.get("optional_rules") is Dictionary:
 				_campaign_optional_rules = message["optional_rules"].duplicate(true)
+			if message.get("supplements") is Dictionary:
+				_campaign_supplements = message["supplements"].duplicate(true)
 			var seats = message.get("seats", [])
 			if seats is Array:
 				_table_seats = seats.duplicate(true)
@@ -960,6 +976,8 @@ func _handle_as_client(message: Dictionary) -> void:
 			_campaign_name = String(message.get("campaign_name", ""))
 			var table_rules = message.get("optional_rules", {})
 			_campaign_optional_rules = table_rules.duplicate(true) if typeof(table_rules) == TYPE_DICTIONARY else {}
+			var table_supps = message.get("supplements", {})
+			_campaign_supplements = table_supps.duplicate(true) if typeof(table_supps) == TYPE_DICTIONARY else {}
 			var s_list = message.get("seats", [])
 			_table_seats = s_list.duplicate(true) if typeof(s_list) == TYPE_ARRAY else []
 			_handshaken = true

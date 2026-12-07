@@ -140,7 +140,7 @@ func _build_called_checks(container: Container, table: TableSession) -> void:
 	init_btn.text = "Initiate a check..."
 	init_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	init_btn.custom_minimum_size = Vector2(0, 38)
-	init_btn.tooltip_text = "Ask the GM to set steps for a check on one of your skills"
+	init_btn.tooltip_text = "Ask the GM to set steps for a skill or ability feat check"
 	init_btn.disabled = not ctx.can_roll()
 	init_btn.pressed.connect(_on_initiate_check_pressed)
 	section.add_child(init_btn)
@@ -176,7 +176,7 @@ func _render_called_checks(table: TableSession) -> void:
 		col.add_theme_constant_override("separation", Widgets.GAP_TIGHT)
 		margin.add_child(col)
 
-		var skill: Dictionary = ctx.rules.get_skill_by_id(check.skill_id) if ctx.rules != null else {}
+		var skill: Dictionary = ctx.rules.get_skill_by_id(check.skill_id, ctx.doc.raw()) if (ctx.rules != null and ctx.doc != null) else {}
 		var score: Dictionary = ctx.rules.skill_score(ctx.doc.raw(), skill) if (ctx.doc != null and not skill.is_empty()) else {}
 		var header_row := HBoxContainer.new()
 		header_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -240,7 +240,7 @@ func _render_called_checks(table: TableSession) -> void:
 func _on_roll_called_check(check: SkillCheck) -> void:
 	if ctx == null or ctx.checks == null or ctx.doc == null:
 		return
-	var skill: Dictionary = ctx.rules.get_skill_by_id(check.skill_id) if ctx.rules != null else {}
+	var skill: Dictionary = ctx.rules.get_skill_by_id(check.skill_id, ctx.doc.raw()) if (ctx.rules != null and ctx.doc != null) else {}
 	var rolled = await ctx.checks.run_called(check, ctx.doc, skill)
 	if rolled != null and ctx.table != null:
 		ctx.table.resolve_called_check(check)
@@ -254,11 +254,15 @@ func _on_initiate_check_pressed() -> void:
 	var skill = await ctx.router.push(SKILL_PICK_ROUTE, {
 		"palette": ctx.palette,
 		"rules": ctx.rules,
+		"character": ctx.doc.raw(),
+		"include_fx": true,
 		"title": "What do you want to roll?",
 	})
 	if not is_instance_valid(self) or typeof(skill) != TYPE_DICTIONARY or skill.is_empty():
 		return
 	await ctx.checks.run(ctx.doc, skill)
+	if is_instance_valid(self):
+		save_requested.emit()
 
 
 ## The fight, from this player's side.
@@ -753,24 +757,36 @@ func _render_feed(table: TableSession) -> void:
 	var recent := table.recent()
 	_feed_empty.visible = recent.is_empty()
 	for event in recent:
+		var has_dice: bool = String(event.get("kind", "")) in [CampaignSession.EVENT_ROLL, CampaignSession.EVENT_ATTACK]
+		var line_host: Container = _feed_list
+		if has_dice:
+			var entry_row := HBoxContainer.new()
+			entry_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			entry_row.add_theme_constant_override("separation", Widgets.GAP_ROW)
+			_feed_list.add_child(entry_row)
+			line_host = entry_row
 		var row := Label.new()
 		row.text = table.describe(event)
 		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		row.custom_minimum_size = Vector2(1, 0)
 		row.add_theme_color_override("font_color", ctx.palette.text)
 		row.add_theme_font_size_override("font_size", Widgets.FONT_DETAIL)
-		_feed_list.add_child(row)
-		if String(event.get("kind", "")) in [CampaignSession.EVENT_ROLL, CampaignSession.EVENT_ATTACK, CampaignSession.EVENT_CHECK]:
-			var details := Button.new()
-			details.text = "Dice"
-			details.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-			details.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-			details.custom_minimum_size.y = 36
+		line_host.add_child(row)
+		if has_dice:
+			var details := Widgets.flat_icon_button(
+				preload("res://assets/dice-d20.svg"),
+				ctx.palette,
+				Vector2(30, 30),
+				"View dice rolled",
+				true,
+				5
+			)
 			details.pressed.connect(func():
 				ctx.router.push(preload("res://scenes/ui/routes/roll_detail_route.tscn"), {
 					"palette": ctx.palette, "event": event, "summary": table.describe(event)}))
-			_feed_list.add_child(details)
+			line_host.add_child(details)
 
 
 # --- Reacting --------------------------------------------------------------

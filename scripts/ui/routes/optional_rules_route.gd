@@ -78,7 +78,10 @@ func _build() -> void:
 
 	Widgets.muted_text(
 		box,
-		"Optional rules are set by the GM while you are at this table." if _table_locked else "These change how the rules work for this hero. Ask your GM before enabling one.",
+		"Books in play and optional rules are set by the GM while you are at this table." if _table_locked else (
+			"Books in play and optional rules set here apply to every player and NPC at this table." if _table_settings
+			else "These change how the rules work for this hero. Ask your GM before enabling one."
+		),
 		_palette,
 		Widgets.FONT_CAPTION
 	)
@@ -121,8 +124,7 @@ func _rebuild_options() -> void:
 		_options_list.remove_child(child)
 		child.free()
 
-	if not _table_settings:
-		_build_supplements(_options_list)
+	_build_supplements(_options_list)
 	var rules_heading := Widgets.text(
 		_options_list, "Optional rules", _palette, Widgets.FONT_SECTION_TITLE, _palette.accent
 	)
@@ -193,7 +195,10 @@ func _build_supplements(parent: Container) -> void:
 		Widgets.text(block, String(supplement.get("description", "")), _palette, Widgets.FONT_CAPTION)
 
 		var toggle := Widgets.toggle_row(block, _supplement_state_label(enabled), enabled, _palette)
+		toggle.disabled = _table_locked
 		toggle.toggled.connect(func(pressed: bool):
+			if _table_locked:
+				return
 			var original := (
 				_rules.supplement_enabled(_character, supplement_id) if _rules != null
 				else bool(supplement.get("default", false))

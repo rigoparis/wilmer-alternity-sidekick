@@ -191,6 +191,38 @@ func broadcast_recent() -> void:
 	_transport.deliver_event(session.events[session.events.size() - 1])
 
 
+## Push every event in `events_to_send` in sequence order to connected players.
+## Used by multi-event host actions (such as party-wide AP awards) so no seat's
+## event is skipped when several events are appended at once.
+func broadcast_events(events_to_send: Array) -> void:
+	if not _hosting or _transport == null:
+		return
+	for event in events_to_send:
+		if typeof(event) == TYPE_DICTIONARY and not event.is_empty():
+			_transport.deliver_event(event)
+
+
+## Bring every existing GM-owned NPC into line with the campaign's optional rules
+## and supplements (including any NPC sheet currently open in the editor).
+func sync_npc_campaign_rules() -> void:
+	if session == null or rules == null:
+		return
+	var table_rules := session.get_campaign_optional_rules()
+	var table_supps := session.get_campaign_supplements()
+	for id in session.npcs.keys():
+		_mutate_npc(String(id), CharacterDoc.ALL, func(character: Dictionary):
+			for rule in AlternityRules.OPTIONAL_RULES:
+				var rule_id := String(rule.get("id", ""))
+				if not rule_id.is_empty():
+					rules.set_optional_rule(character, rule_id, bool(table_rules.get(rule_id, false)))
+			for supp in AlternityRules.SUPPLEMENTS:
+				var supp_id := String(supp.get("id", ""))
+				if not supp_id.is_empty():
+					rules.set_supplement(character, supp_id, bool(table_supps.get(supp_id, bool(supp.get("default", false)))))
+			return true
+		)
+
+
 func send_round(round_dict: Dictionary) -> void:
 	if _hosting and _transport != null:
 		_transport.send_round(round_dict)

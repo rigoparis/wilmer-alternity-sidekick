@@ -33,7 +33,7 @@ static func group_skills(
 			var broad_id: int = AlternityNum.as_int(skill.get("broad_id", -1), -1)
 			if broad_id >= 0:
 				if not broad_map.has(broad_id):
-					var broad_def: Dictionary = rules.get_skill_by_id(broad_id)
+					var broad_def: Dictionary = rules.get_skill_by_id(broad_id, raw)
 					if not broad_def.is_empty():
 						var broad_copy := broad_def.duplicate(true)
 						broad_copy["rank"] = rules.skill_rank(raw, broad_id)

@@ -373,6 +373,9 @@ func ensure_character_shape(character: Dictionary) -> Dictionary:
 		character.erase("achievements.selected_achievements")
 	character.erase("achievements.achievement_points_available")
 
+	if character.has("custom_skills"):
+		_normalize_custom_skills(character)
+
 	if not character.has("selected_skills") or typeof(character["selected_skills"]) != TYPE_DICTIONARY:
 		character["selected_skills"] = {}
 	else:
@@ -482,8 +485,250 @@ func get_profession_by_id(profession_id: int) -> Dictionary:
 	return PROFESSION_DEFINITIONS[0] if not PROFESSION_DEFINITIONS.is_empty() else {}
 
 
-func get_skill_by_id(skill_id: int) -> Dictionary:
-	return skills_by_id.get(skill_id, {})
+const CUSTOM_SKILL_ID_BASE := 100000
+
+
+func is_custom_skill(skill: Dictionary) -> bool:
+	return bool(skill.get("custom", false)) or _as_int(skill.get("id", -1), -1) >= CUSTOM_SKILL_ID_BASE
+
+
+func custom_skills(character: Dictionary) -> Array:
+	var raw_list = character.get("custom_skills", [])
+	if typeof(raw_list) != TYPE_ARRAY:
+		return []
+	var out: Array = []
+	for item in raw_list:
+		if typeof(item) == TYPE_DICTIONARY:
+			out.append(item)
+	return out
+
+
+func get_skill_by_id(skill_id: int, character: Dictionary = {}) -> Dictionary:
+	if skills_by_id.has(skill_id):
+		return skills_by_id[skill_id]
+	if not character.is_empty() and skill_id >= CUSTOM_SKILL_ID_BASE:
+		for custom in custom_skills(character):
+			if _as_int(custom.get("id", -1), -1) == skill_id:
+				return custom
+	var feat_ability := feat_check_ability_for_id(skill_id)
+	if not feat_ability.is_empty():
+		return feat_check_skill(feat_ability)
+	return {}
+
+
+func broad_skills_for_character(character: Dictionary) -> Array:
+	var out: Array = []
+	for broad in broad_skills:
+		if typeof(broad) == TYPE_DICTIONARY:
+			out.append(broad)
+	for custom in custom_skills(character):
+		if String(custom.get("type", "")) == "broad":
+			out.append(custom)
+	out.sort_custom(func(a, b): return String(a.get("name", "")) < String(b.get("name", "")))
+	return out
+
+
+func specialty_skills_for_broad(character: Dictionary, broad_id: int) -> Array:
+	var out: Array = []
+	for spec in specialty_skills_by_broad_id.get(broad_id, []):
+		if typeof(spec) == TYPE_DICTIONARY:
+			out.append(spec)
+	for custom in custom_skills(character):
+		if String(custom.get("type", "")) == "specialty" and _as_int(custom.get("broad_id", -1), -1) == broad_id:
+			out.append(custom)
+	out.sort_custom(func(a, b): return String(a.get("name", "")) < String(b.get("name", "")))
+	return out
+
+
+func standalone_custom_specialties(character: Dictionary) -> Array:
+	var out: Array = []
+	for custom in custom_skills(character):
+		if String(custom.get("type", "")) == "specialty" and _as_int(custom.get("broad_id", -1), -1) < 0:
+			out.append(custom)
+	out.sort_custom(func(a, b): return String(a.get("name", "")) < String(b.get("name", "")))
+	return out
+
+
+func add_custom_skill(character: Dictionary, definition: Dictionary, auto_select: bool = true) -> Dictionary:
+	var skill_name := String(definition.get("name", "")).strip_edges()
+	if skill_name.is_empty():
+		return {"ok": false, "reason": "Skill name is required."}
+
+	var existing: Array = custom_skills(character)
+	var skill_id := _next_custom_skill_id(existing)
+	var skill_type := "broad" if String(definition.get("type", "specialty")).strip_edges().to_lower() == "broad" else "specialty"
+	var broad_id := -1
+	var broad_name := ""
+	var ability := String(definition.get("stat", definition.get("ability", "INT"))).strip_edges().to_upper()
+	if not ABILITIES.has(ability):
+		ability = "INT"
+
+	if skill_type == "specialty":
+		var requested_broad_id := _as_int(definition.get("broad_id", -1), -1)
+		if requested_broad_id >= 0:
+			var parent_broad := get_skill_by_id(requested_broad_id, character)
+			if not parent_broad.is_empty() and String(parent_broad.get("type", "")) == "broad":
+				broad_id = requested_broad_id
+				broad_name = String(parent_broad.get("name", ""))
+				var parent_stat := String(parent_broad.get("stat", ability)).strip_edges().to_upper()
+				if ABILITIES.has(parent_stat):
+					ability = parent_stat
+
+	var price := maxi(1, _as_int(definition.get("base_price", definition.get("cost", 3)), 3))
+	var description := String(definition.get("description", "")).strip_edges()
+	var untrained := bool(definition.get("untrained", true))
+
+	var entry := {
+		"id": skill_id,
+		"name": skill_name,
+		"type": skill_type,
+		"stat": ability,
+		"broad_id": broad_id,
+		"base_price": price,
+		"description": description,
+		"untrained": untrained,
+		"professions": "",
+		"custom": true,
+	}
+	if not broad_name.is_empty():
+		entry["broad_name"] = broad_name
+
+	existing.append(entry)
+	character["custom_skills"] = existing
+	if auto_select:
+		set_skill_rank(character, skill_id, 1)
+	return {"ok": true, "id": skill_id, "skill": entry}
+
+
+func remove_custom_skill(character: Dictionary, skill_id: int) -> void:
+	if skill_id < CUSTOM_SKILL_ID_BASE:
+		return
+	var existing: Array = custom_skills(character)
+	var kept: Array = []
+	var removed_ids: Array = [skill_id]
+	for item in existing:
+		var item_id := _as_int(item.get("id", -1), -1)
+		var parent_id := _as_int(item.get("broad_id", -1), -1)
+		if item_id == skill_id or parent_id == skill_id:
+			if not removed_ids.has(item_id):
+				removed_ids.append(item_id)
+			continue
+		kept.append(item)
+
+	var selected: Dictionary = character.get("selected_skills", {})
+	var snapshot: Dictionary = character.get("skill_ranks_at_level", {})
+	for rid in removed_ids:
+		selected.erase(str(rid))
+		snapshot.erase(str(rid))
+	character["selected_skills"] = selected
+	character["skill_ranks_at_level"] = snapshot
+
+	if kept.is_empty():
+		character.erase("custom_skills")
+	else:
+		character["custom_skills"] = kept
+
+
+func _next_custom_skill_id(custom_list: Array) -> int:
+	var max_id := CUSTOM_SKILL_ID_BASE
+	for item in custom_list:
+		if typeof(item) == TYPE_DICTIONARY:
+			max_id = maxi(max_id, _as_int(item.get("id", CUSTOM_SKILL_ID_BASE), CUSTOM_SKILL_ID_BASE))
+	return max_id + 1
+
+
+func _normalize_custom_skills(character: Dictionary) -> void:
+	var raw_list = character.get("custom_skills", [])
+	if typeof(raw_list) != TYPE_ARRAY:
+		character.erase("custom_skills")
+		return
+	var normalized: Array = []
+	var seen_ids := {}
+	for item in raw_list:
+		if typeof(item) != TYPE_DICTIONARY:
+			continue
+		var entry: Dictionary = item
+		var skill_name := String(entry.get("name", "")).strip_edges()
+		if skill_name.is_empty():
+			continue
+		var skill_id := _as_int(entry.get("id", -1), -1)
+		if skill_id < CUSTOM_SKILL_ID_BASE or seen_ids.has(skill_id):
+			skill_id = _next_custom_skill_id(normalized)
+		seen_ids[skill_id] = true
+
+		var skill_type := "broad" if String(entry.get("type", "specialty")).strip_edges().to_lower() == "broad" else "specialty"
+		var ability := String(entry.get("stat", entry.get("ability", "INT"))).strip_edges().to_upper()
+		if not ABILITIES.has(ability):
+			ability = "INT"
+		var broad_id := -1 if skill_type == "broad" else _as_int(entry.get("broad_id", -1), -1)
+		var price := maxi(1, _as_int(entry.get("base_price", entry.get("cost", 3)), 3))
+		var row := {
+			"id": skill_id,
+			"name": skill_name,
+			"type": skill_type,
+			"stat": ability,
+			"broad_id": broad_id,
+			"base_price": price,
+			"description": String(entry.get("description", "")).strip_edges(),
+			"untrained": bool(entry.get("untrained", true)),
+			"professions": String(entry.get("professions", "")),
+			"custom": true,
+		}
+		var broad_name := String(entry.get("broad_name", "")).strip_edges()
+		if skill_type == "specialty" and broad_id >= 0:
+			var parent_broad := get_skill_by_id(broad_id)
+			if parent_broad.is_empty():
+				for prior in normalized:
+					if _as_int(prior.get("id", -1), -1) == broad_id:
+						parent_broad = prior
+						break
+			if not parent_broad.is_empty():
+				broad_name = String(parent_broad.get("name", broad_name))
+				var parent_stat := String(parent_broad.get("stat", ability)).strip_edges().to_upper()
+				if ABILITIES.has(parent_stat):
+					row["stat"] = parent_stat
+		if not broad_name.is_empty() and skill_type == "specialty":
+			row["broad_name"] = broad_name
+		normalized.append(row)
+
+	if normalized.is_empty():
+		character.erase("custom_skills")
+	else:
+		character["custom_skills"] = normalized
+
+
+func feat_check_ability_for_id(skill_id: int) -> String:
+	for ability in ABILITIES:
+		if _as_int(FEAT_CHECK_IDS.get(ability, -1), -1) == skill_id:
+			return String(ability)
+	return ""
+
+
+func feat_check_skill(ability: String) -> Dictionary:
+	var key := ability.strip_edges().to_upper()
+	if not FEAT_CHECK_IDS.has(key):
+		return {}
+	return {
+		"id": _as_int(FEAT_CHECK_IDS[key]),
+		"name": "%s Feat Check" % String(ABILITY_NAMES.get(key, key)),
+		"stat": key,
+		"ability": key,
+		"type": "feat",
+		"untrained": true,
+	}
+
+
+func feat_check_skills() -> Array:
+	var out: Array = []
+	for ability in ABILITIES:
+		var entry := feat_check_skill(String(ability))
+		if not entry.is_empty():
+			out.append(entry)
+	return out
+
+
+func is_feat_check_skill(skill: Dictionary) -> bool:
+	return String(skill.get("type", "")) == "feat"
 
 
 func get_equipment_item_by_id(item_id: String) -> Dictionary:
@@ -1052,20 +1297,42 @@ func untrained_ability_score(character: Dictionary, ability: String) -> int:
 ## Degrees: Ordinary <= Score, Good <= floor(Score / 2), Amazing <= floor(Score / 4), Marginal = Score + 1.
 func feat_check_score(character: Dictionary, ability: String) -> Dictionary:
 	var abilities := effective_abilities(character)
-	var score := _as_int(abilities.get(ability, 10))
+	var key := ability.strip_edges().to_upper()
+	var score := _as_int(abilities.get(key, 10))
 	var step := 1 # Base +d4
-	if ability == "STR" or ability == "DEX":
+	var step_breakdown: Array = [
+		{"source": "Ability Feat Check", "step": 1, "detail": "Feat checks suffer a +1 step penalty (+d4)"}
+	]
+	var dazed := dazed_penalty(character)
+	if dazed != 0:
+		step += dazed
+		step_breakdown.append({"source": "Damage / Dazed Condition", "step": dazed, "detail": "Penalty from marked Mortal/Fatigue damage or Dazed state"})
+	if key == "STR" or key == "DEX":
 		var enc := encumbrance(character)
-		step += _as_int(enc.get("penalty", 0))
+		var enc_penalty := _as_int(enc.get("penalty", 0))
+		step += enc_penalty
+		if enc_penalty != 0:
+			step_breakdown.append({"source": "Encumbrance", "step": enc_penalty, "detail": "Penalty from carrying heavy load"})
+	var support_step := FxEffects.modifier(character, "skill", {"stat": key, "type": "feat"})
+	if support_step != 0:
+		step += support_step
+		step_breakdown.append({"source": "Active FX", "step": support_step})
+	var die := action_step_die(step)
 	return {
-		"ability": ability,
+		"ability": key,
 		"target_score": score,
 		"ordinary": score,
 		"good": int(floor(score / 2.0)),
 		"amazing": int(floor(score / 4.0)),
 		"marginal": score + 1,
 		"step": step,
-		"base_die": action_step_die(step),
+		"step_breakdown": step_breakdown,
+		"die": die,
+		"base_die": die,
+		"usable": score > 0,
+		"trained_only": false,
+		"assist_only": false,
+		"via_broad": false,
 	}
 
 
@@ -1817,7 +2084,7 @@ func _skill_rank_snapshot(character: Dictionary) -> Dictionary:
 	var selected: Dictionary = character.get("selected_skills", {})
 	for key in selected.keys():
 		var skill_id := _as_int(key)
-		var skill := get_skill_by_id(skill_id)
+		var skill := get_skill_by_id(skill_id, character)
 		if skill.get("type", "") != "specialty":
 			continue
 		snapshot[str(skill_id)] = _selected_skill_entry_rank(selected[key])
@@ -1866,7 +2133,7 @@ func max_skill_rank_for_character(character: Dictionary) -> int:
 func max_rank_for_skill(character: Dictionary, skill_id: int) -> int:
 	if character.is_empty():
 		return CREATION_SPECIALTY_RANK
-	var skill := get_skill_by_id(skill_id)
+	var skill := get_skill_by_id(skill_id, character)
 	if skill.is_empty():
 		return 0
 	if skill.get("type", "") == "broad":
@@ -1944,7 +2211,7 @@ func skill_rank(character: Dictionary, skill_id: int) -> int:
 	if raw_val == null:
 		return free_rank
 
-	var skill := get_skill_by_id(skill_id)
+	var skill := get_skill_by_id(skill_id, character)
 	var rank := _selected_skill_entry_rank(raw_val)
 	if skill.get("type", "") == "broad":
 		return 1 if rank > 0 or free_rank > 0 else 0
@@ -1987,7 +2254,7 @@ func force_skill_rank(character: Dictionary, skill_id: int, rank: int) -> void:
 
 func _write_skill_rank(character: Dictionary, skill_id: int, rank: int, allow_jump: bool) -> void:
 	var selected: Dictionary = character.get("selected_skills", {})
-	var skill := get_skill_by_id(skill_id)
+	var skill := get_skill_by_id(skill_id, character)
 	if skill.is_empty():
 		return
 	var is_broad: bool = skill.get("type", "") == "broad"
@@ -2004,7 +2271,7 @@ func _write_skill_rank(character: Dictionary, skill_id: int, rank: int, allow_ju
 				sold_list.append(skill_id)
 				character["sold_species_skills"] = sold_list
 			selected.erase(str(skill_id))
-			for specialty in specialty_skills_by_broad_id.get(skill_id, []):
+			for specialty in specialty_skills_for_broad(character, skill_id):
 				selected.erase(str(_as_int(specialty.get("id", -1))))
 			character["selected_skills"] = selected
 		# Already granted at rank 1; there is no higher rank for a broad.
@@ -2029,17 +2296,18 @@ func _write_skill_rank(character: Dictionary, skill_id: int, rank: int, allow_ju
 		selected[str(skill_id)] = 1 if is_broad else clampi(rank, 1, rank_cap)
 		if skill.get("type", "") == "specialty":
 			var broad_id := _as_int(skill.get("broad_id", -1))
-			if is_normally_free_species_skill(character, broad_id):
-				var sold_list: Array = character.get("sold_species_skills", [])
-				if sold_list.has(broad_id):
-					sold_list.erase(broad_id)
-					character["sold_species_skills"] = sold_list
-			elif not is_free_species_skill(character, broad_id):
-				selected[str(broad_id)] = 1
+			if broad_id >= 0:
+				if is_normally_free_species_skill(character, broad_id):
+					var sold_list: Array = character.get("sold_species_skills", [])
+					if sold_list.has(broad_id):
+						sold_list.erase(broad_id)
+						character["sold_species_skills"] = sold_list
+				elif not is_free_species_skill(character, broad_id):
+					selected[str(broad_id)] = 1
 	else:
 		selected.erase(str(skill_id))
 		if is_broad:
-			for specialty in specialty_skills_by_broad_id.get(skill_id, []):
+			for specialty in specialty_skills_for_broad(character, skill_id):
 				selected.erase(str(_as_int(specialty.get("id", -1))))
 	character["selected_skills"] = selected
 
@@ -2168,7 +2436,7 @@ func skill_purchase_points_used(character: Dictionary) -> int:
 	var selected: Dictionary = character.get("selected_skills", {})
 	var used := 0
 	for key in selected.keys():
-		var skill := get_skill_by_id(_as_int(key))
+		var skill := get_skill_by_id(_as_int(key), character)
 		if skill.is_empty():
 			continue
 		used += skill_rank_total_cost(character, skill)
@@ -2190,7 +2458,7 @@ func broad_skills_used(character: Dictionary) -> int:
 
 	var selected: Dictionary = character.get("selected_skills", {})
 	for key in selected.keys():
-		var skill := get_skill_by_id(_as_int(key))
+		var skill := get_skill_by_id(_as_int(key), character)
 		if skill.get("type", "") == "broad":
 			used_ids[_as_int(skill.get("id", -1))] = true
 	return used_ids.size()
@@ -2200,7 +2468,7 @@ func additional_broad_skills_used(character: Dictionary) -> int:
 	var used_ids := {}
 	var selected: Dictionary = character.get("selected_skills", {})
 	for key in selected.keys():
-		var skill := get_skill_by_id(_as_int(key))
+		var skill := get_skill_by_id(_as_int(key), character)
 		if skill.get("type", "") == "broad" and not is_free_species_skill(character, _as_int(skill.get("id", -1))):
 			used_ids[_as_int(skill.get("id", -1))] = true
 	return used_ids.size()
@@ -2231,7 +2499,7 @@ func selected_skill_ids(character: Dictionary) -> Array:
 func selected_skills(character: Dictionary) -> Array:
 	var rows := []
 	for skill_id in selected_skill_ids(character):
-		var skill := get_skill_by_id(skill_id)
+		var skill := get_skill_by_id(skill_id, character)
 		if skill.is_empty():
 			continue
 		var row := skill.duplicate(true)
@@ -2254,6 +2522,9 @@ func selected_skills(character: Dictionary) -> Array:
 ##     floor(ability / 2), rather than the full ability score.
 ## Source: Player's Handbook p. 63; Table P19.
 func skill_score(character: Dictionary, skill: Dictionary) -> Dictionary:
+	# Ability feat checks roll the full effective ability score at +1 step (+d4).
+	if is_feat_check_skill(skill):
+		return feat_check_score(character, String(skill.get("stat", skill.get("ability", "STR"))))
 	# FX skills (Arcane Magic / Faith / Super Hero) live in the FX catalog and
 	# need their own scoring logic.  Delegate rather than trying to run them
 	# through the numbered-skill path, which would always report usable = false.
@@ -2385,7 +2656,7 @@ func skill_score(character: Dictionary, skill: Dictionary) -> Dictionary:
 			
 	# Combat Spec profession bonus (-1 step to chosen combat specialty skill)
 	var effect_skill := skill.duplicate()
-	effect_skill["broad_name"] = String(get_skill_by_id(parent_broad_id).get("name", ""))
+	effect_skill["broad_name"] = String(get_skill_by_id(parent_broad_id, character).get("name", skill.get("broad_name", "")))
 	var support_step := FxEffects.modifier(character, "skill", effect_skill)
 	step += support_step
 	if support_step != 0:
@@ -2642,16 +2913,18 @@ func _validate_skills(character: Dictionary, messages: Array) -> void:
 				break
 
 	for key in selected.keys():
-		var skill := get_skill_by_id(_as_int(key))
+		var skill := get_skill_by_id(_as_int(key), character)
 		var rank := skill_rank(character, _as_int(key))
 		var max_rank := max_skill_rank_for_character(character)
 		if skill.get("type", "") == "specialty" and rank > max_rank:
-			messages.append("%s cannot exceed rank %d. Source: Player's Handbook Table P28 p. 125." % [skill_label(skill), max_rank])
+			messages.append("%s cannot exceed rank %d. Source: Player's Handbook Table P28 p. 125." % [skill_label(skill, character), max_rank])
 		if skill.get("type", "") != "specialty":
 			continue
 		var broad_id := _as_int(skill.get("broad_id", -1))
+		if broad_id < 0 and is_custom_skill(skill):
+			continue
 		if not is_skill_selected(character, broad_id):
-			var broad_skill := get_skill_by_id(broad_id)
+			var broad_skill := get_skill_by_id(broad_id, character)
 			messages.append("%s requires the %s broad skill. Source: Player's Handbook p. 35." % [skill.get("name", "Specialty"), broad_skill.get("name", "parent")])
 
 
@@ -3633,11 +3906,11 @@ func degrade_damage_grade(damage_type: String, weapon_grade: String, target_toug
 func skill_detail(skill: Dictionary, character: Dictionary = {}) -> Dictionary:
 
 	var skill_id := _as_int(skill.get("id", -1))
-	var broad := get_skill_by_id(_as_int(skill.get("broad_id", skill_id)))
+	var broad := get_skill_by_id(_as_int(skill.get("broad_id", skill_id)), character)
 	var type_label := "Broad skill" if skill.get("type", "") == "broad" else "Specialty skill"
 	var ability := String(skill.get("stat", "STR"))
 	var current_rank := skill_rank(character, skill_id) if not character.is_empty() else 0
-	var summary_text := _skill_summary(skill)
+	var summary_text := _skill_summary(skill, character)
 	var roll_notes := _skill_roll_notes(skill)
 	var complex_note := String(COMPLEX_SKILL_NOTES.get(skill_id, ""))
 	var rank_benefits: Dictionary = RANK_BENEFIT_NOTES.get(skill_id, {})
@@ -3661,11 +3934,11 @@ func skill_detail(skill: Dictionary, character: Dictionary = {}) -> Dictionary:
 
 	return {
 		"id": skill_id,
-		"name": skill_label(skill),
+		"name": skill_label(skill, character),
 		"type_label": type_label,
 		"ability": ability,
 		"ability_name": ABILITY_NAMES.get(ability, ability),
-		"broad_name": String(broad.get("name", "")),
+		"broad_name": String(broad.get("name", skill.get("broad_name", ""))),
 		"rank": current_rank,
 		"max_rank": max_rank_for_skill(character, skill_id) if skill.get("type", "") == "specialty" else 1,
 		"base_price": _as_int(skill.get("base_price", 0)),
@@ -3676,6 +3949,7 @@ func skill_detail(skill: Dictionary, character: Dictionary = {}) -> Dictionary:
 		"assist_only": bool(skill.get("assist_only", false)),
 		"multi": bool(skill.get("multi", false)),
 		"custom_name": bool(skill.get("custom_name", false)),
+		"custom": is_custom_skill(skill),
 		"summary": summary_text,
 		"roll_notes": roll_notes,
 		"complex_check": complex_note,
@@ -3686,6 +3960,8 @@ func skill_detail(skill: Dictionary, character: Dictionary = {}) -> Dictionary:
 
 
 func _skill_sources(skill: Dictionary) -> Array:
+	if is_custom_skill(skill):
+		return ["Custom skill"]
 	var skill_id := _as_int(skill.get("id", -1))
 	var broad_id := _as_int(skill.get("broad_id", skill_id))
 	var sources := []
@@ -3893,17 +4169,20 @@ func action_step_die(step: int) -> String:
 	return ACTION_STEP_DICE.get(step, "+d0")
 
 
-func skill_label(skill: Dictionary) -> String:
+func skill_label(skill: Dictionary, character: Dictionary = {}) -> String:
+	if is_feat_check_skill(skill):
+		return String(skill.get("name", ""))
 	# FX specialty skills carry a broad_skill string instead of a broad_id int.
 	var broad_name_str := String(skill.get("broad_skill", ""))
 	if not broad_name_str.is_empty():
 		return "%s - %s" % [broad_name_str, skill.get("name", "")]
 	if skill.get("type", "") == "broad":
 		return String(skill.get("name", ""))
-	var broad := get_skill_by_id(_as_int(skill.get("broad_id", -1)))
-	if broad.is_empty():
+	var broad := get_skill_by_id(_as_int(skill.get("broad_id", -1)), character)
+	var parent_name := String(broad.get("name", skill.get("broad_name", ""))).strip_edges()
+	if parent_name.is_empty():
 		return String(skill.get("name", ""))
-	return "%s - %s" % [broad.get("name", ""), skill.get("name", "")]
+	return "%s - %s" % [parent_name, skill.get("name", "")]
 
 
 func _index_skills() -> void:
@@ -3931,13 +4210,19 @@ func _index_skills() -> void:
 		specialty_skills_by_broad_id[broad_id].sort_custom(func(a, b): return String(a.get("name", "")) < String(b.get("name", "")))
 
 
-func get_skill_by_name(skill_name: String) -> Dictionary:
+func get_skill_by_name(skill_name: String, character: Dictionary = {}) -> Dictionary:
 	var key := skill_name.strip_edges().to_lower()
 	if key == "language" or key == "languages" or key == "(specific language)":
 		return get_skill_by_id(73)
 	if key == "protocols" or key == "security protocols" or key == "security-protocols":
 		return get_skill_by_id(104)
-	return skills_by_name.get(key, {})
+	if skills_by_name.has(key):
+		return skills_by_name[key]
+	if not character.is_empty():
+		for custom in custom_skills(character):
+			if String(custom.get("name", "")).strip_edges().to_lower() == key:
+				return custom
+	return {}
 
 
 func _index_equipment() -> void:
@@ -3969,7 +4254,7 @@ func _normalize_selected_skills(character: Dictionary) -> void:
 	var normalized := {}
 	for key in selected.keys():
 		var skill_id := _as_int(key, -1)
-		var skill := get_skill_by_id(skill_id)
+		var skill := get_skill_by_id(skill_id, character)
 		if skill.is_empty():
 			continue
 
@@ -4082,18 +4367,24 @@ func _selected_skill_entry_rank(value) -> int:
 	return _as_int(value, 0)
 
 
-func _skill_summary(skill: Dictionary) -> String:
+func _skill_summary(skill: Dictionary, character: Dictionary = {}) -> String:
+	var custom_desc := String(skill.get("description", "")).strip_edges()
+	if not custom_desc.is_empty():
+		return custom_desc
 	var skill_id := _as_int(skill.get("id", -1))
 	if SPECIALTY_SUMMARIES.has(skill_id):
 		return String(SPECIALTY_SUMMARIES[skill_id])
 	if skill.get("type", "") == "broad":
 		return String(BROAD_SKILL_SUMMARIES.get(skill_id, "Use this broad skill for its related specialty skills."))
 
-	var broad := get_skill_by_id(_as_int(skill.get("broad_id", -1)))
+	var broad := get_skill_by_id(_as_int(skill.get("broad_id", -1)), character)
+	var parent_name := String(broad.get("name", skill.get("broad_name", ""))).strip_edges()
 	var name := String(skill.get("name", "specialty"))
 	if bool(skill.get("custom_name", false)) or name.contains("specific"):
-		return "Choose a specific field when buying this specialty. It uses the %s broad skill and advances as a separate specialty." % broad.get("name", "parent")
-	return "Specialized use of %s focused on %s." % [broad.get("name", "the parent broad skill"), name]
+		return "Choose a specific field when buying this specialty. It uses the %s broad skill and advances as a separate specialty." % (parent_name if not parent_name.is_empty() else "parent")
+	if parent_name.is_empty():
+		return "Custom specialty skill focused on %s." % name
+	return "Specialized use of %s focused on %s." % [parent_name, name]
 
 
 ## Which ability a target resists this skill with, if any.

@@ -302,7 +302,10 @@ func _test_roll_reaches_the_gm_feed() -> void:
 	# It has to be visible, not merely stored.
 	var lines: Array = []
 	for child in _gm_screen()._feed_list.get_children():
-		lines.append(child.text)
+		if child is Label:
+			lines.append(child.text)
+		elif child.get_child_count() > 0 and child.get_child(0) is Label:
+			lines.append((child.get_child(0) as Label).text)
 	check_true(lines.size() > 0, "the GM's feed has something in it")
 	check_true(String(lines[0]).contains("Action check"), "the newest line is the roll")
 	check_true(String(lines[0]).contains("20"), "showing its total")
@@ -338,7 +341,10 @@ func _test_private_line() -> void:
 
 	var lines: Array = []
 	for child in _gm_screen()._feed_list.get_children():
-		lines.append(child.text)
+		if child is Label:
+			lines.append(child.text)
+		elif child.get_child_count() > 0 and child.get_child(0) is Label:
+			lines.append((child.get_child(0) as Label).text)
 	check_true(String(lines[0]).contains("private"), "the GM's feed marks it as private")
 
 

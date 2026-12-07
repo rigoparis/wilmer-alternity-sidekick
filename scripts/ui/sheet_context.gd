@@ -52,6 +52,10 @@ var table: TableSession
 ## one.
 var checks: CheckRunner
 
+## True when campaign-level settings (optional rules & books in play) are owned
+## by a GM campaign rather than editable on this sheet (e.g. GM-owned NPCs).
+var rules_locked: bool = false
+
 
 func _init(
 	p_doc: CharacterDoc = null,
@@ -75,7 +79,13 @@ func for_document(other_doc: CharacterDoc) -> SheetContext:
 	var copy := SheetContext.new(other_doc, rules, router, palette, is_wide_layout)
 	copy.checks = checks
 	copy.table = table
+	copy.rules_locked = rules_locked
 	return copy
+
+
+## Whether campaign-level optional rules and supplements are locked on this sheet.
+func is_rules_locked() -> bool:
+	return table != null or rules_locked
 
 
 ## Whether this sheet can roll a check at all.

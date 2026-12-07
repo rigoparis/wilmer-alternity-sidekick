@@ -57,6 +57,9 @@ func _should_stack() -> bool:
 		for spec in broad.get("specialties", []):
 			if typeof(spec) == TYPE_DICTIONARY:
 				names.append(String(spec.get("name", "")))
+	if _mode == Mode.NORMAL and _ctx.doc != null:
+		for custom in rules.custom_skills(_ctx.doc.raw()):
+			names.append(String(custom.get("name", "")))
 	return Widgets.should_stack_names(self, names, ROW_CONTROLS_WIDTH)
 
 
@@ -70,6 +73,18 @@ func _refresh_list() -> void:
 		_build_broad(broad, _list)
 		shown += 1
 
+	if _mode == Mode.NORMAL:
+		var standalone := _visible_standalone_custom()
+		if not standalone.is_empty():
+			if shown > 0:
+				var sep := Control.new()
+				sep.custom_minimum_size = Vector2(0, 6)
+				_list.add_child(sep)
+			Widgets.muted_text(_list, "Custom Standalone Skills", _ctx.palette, Widgets.FONT_CAPTION)
+			for specialty in standalone:
+				_build_row(_list, specialty, false)
+				shown += 1
+
 	if shown == 0:
 		Widgets.muted_text(_list, "No skills match.", _ctx.palette)
 
@@ -79,7 +94,7 @@ func _visible_broads() -> Array:
 	var raw := _ctx.doc.raw()
 	var out: Array = []
 
-	for broad in rules.broad_skills:
+	for broad in rules.broad_skills_for_character(raw):
 		if typeof(broad) != TYPE_DICTIONARY:
 			continue
 		var is_psionic: bool = rules.is_psionic_skill(broad)
@@ -94,6 +109,20 @@ func _visible_broads() -> Array:
 		out.append(broad)
 
 	out.sort_custom(func(a, b): return String(a.get("name", "")) < String(b.get("name", "")))
+	return out
+
+
+func _visible_standalone_custom() -> Array:
+	var rules: AlternityRules = _ctx.rules
+	var raw := _ctx.doc.raw()
+	var needle := _query.strip_edges().to_lower()
+	var out: Array = []
+	for spec in rules.standalone_custom_specialties(raw):
+		if String(spec.get("stat", "")) != _ability:
+			continue
+		if not needle.is_empty() and not String(spec.get("name", "")).to_lower().contains(needle):
+			continue
+		out.append(spec)
 	return out
 
 
@@ -120,7 +149,7 @@ func _specialties(broad: Dictionary) -> Array:
 	var raw := _ctx.doc.raw()
 	var broad_id := AlternityNum.as_int(broad.get("id", -1), -1)
 	var out: Array = []
-	for specialty in rules.specialty_skills_by_broad_id.get(broad_id, []):
+	for specialty in rules.specialty_skills_for_broad(raw, broad_id):
 		if rules.is_entry_available(raw, specialty):
 			out.append(specialty)
 	return out

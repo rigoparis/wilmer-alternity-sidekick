@@ -47,6 +47,7 @@ func _run() -> void:
 	await _test_player_asks_and_gm_rules()
 	await _test_gm_refuses()
 	await _test_gm_calls_for_a_check()
+	await _test_ability_feat_check_at_table()
 
 	for shell in [_player_shell, _gm_shell]:
 		if shell != null and is_instance_valid(shell):
@@ -293,7 +294,8 @@ func _test_player_asks_and_gm_rules() -> void:
 	# The feed says what was attempted and how it went, not a bare number.
 	gm._render_feed()
 	await process_frame
-	var line := String(gm._feed_list.get_child(0).text)
+	var first_feed: Node = gm._feed_list.get_child(0)
+	var line := String(first_feed.text if first_feed is Label else (first_feed.get_child(0) as Label).text)
 	check_true(line.contains(resolved.degree()), "the GM's feed shows the degree -- got '%s'" % line)
 	check_true(line.contains(_doc.get_hero_name()), "and the character who rolled it")
 
@@ -383,3 +385,83 @@ func _test_gm_calls_for_a_check() -> void:
 			check_eq(AlternityNum.as_int(entry["count"]), 1, "with the right count")
 	check_true(listed, "so it appears among the most-checked skills")
 	check_true(top.size() >= 2, "alongside the skill the GM ruled on earlier")
+
+
+func _test_ability_feat_check_at_table() -> void:
+	var gm = _gm_screen()
+	if not check(gm != null and gm.is_hosting(), "table still open for ability feat check"):
+		return
+
+	var feat_skill: Dictionary = _player_shell.rules.feat_check_skill("STR")
+	var feat_id := AlternityNum.as_int(feat_skill.get("id", -1), -1)
+
+	# 1. Player initiates a Strength Feat Check; GM rules +1; player throws on the tray.
+	var driver := func() -> void:
+		var arrived := await _wait_for(func(): return not gm._pending_checks.is_empty())
+		if not check_true(arrived, "ability feat check request reaches the GM"):
+			return
+		var pending: SkillCheck = gm._pending_checks[0]
+		check_eq(pending.skill_id, feat_id, "feat check carries virtual feat skill_id")
+		check_eq(pending.skill_label, "Strength Feat Check", "feat check names the ability")
+		check_true(pending.player_step >= 1, "feat check carries the +1 feat step")
+		gm._on_rule_pressed(pending, 1, "heavy bulkhead")
+
+		var tray = await _await_route(_player_shell, "dice_tray_route", 2000)
+		if tray == null:
+			return
+		tray._on_roll_pressed()
+		await _wait_for(func(): return not tray._resolved.is_empty(), 3000)
+		tray.close(tray._resolved)
+	driver.call_deferred()
+
+	var resolved = await _player_shell.checks.run(_hero(), feat_skill)
+	check(resolved != null, "player-initiated ability feat check resolves")
+	if resolved != null:
+		check_eq(resolved.skill_label, "Strength Feat Check", "resolved feat check keeps its label")
+		check_eq(resolved.gm_step, 1, "resolved feat check keeps GM difficulty")
+		check_eq(resolved.total_step(), resolved.player_step + 1, "resolved feat check totals both halves")
+
+	# 2. GM calls a Will Feat Check; player accepts and resolves it by skill_id.
+	var called := []
+	var on_arrived := func(c: SkillCheck): called.append(c)
+	_player_shell.checks.check_arrived.connect(on_arrived)
+	var wil_feat: Dictionary = _gm_shell.rules.feat_check_skill("WIL")
+	var wil_id := AlternityNum.as_int(wil_feat.get("id", -1), -1)
+
+	var gm_driver := func() -> void:
+		var picker = await _await_route(_gm_shell, "skill_pick_route")
+		if picker == null:
+			return
+		picker.close(wil_feat)
+		var dial = await _await_route(_gm_shell, "check_step_route")
+		if dial == null:
+			return
+		dial.close({"step": 0, "reason": "hold your nerve"})
+	gm_driver.call_deferred()
+
+	await gm._on_call_check_pressed()
+	var got_call := await _wait_for(func(): return not called.is_empty())
+	_player_shell.checks.check_arrived.disconnect(on_arrived)
+	check_true(got_call, "GM-called ability feat check arrives on player device")
+	if not got_call:
+		return
+
+	var incoming: SkillCheck = called[0]
+	check_eq(incoming.skill_id, wil_id, "GM-called feat check carries WIL feat id")
+	var looked_up: Dictionary = _player_shell.rules.get_skill_by_id(incoming.skill_id)
+	check_true(_player_shell.rules.is_feat_check_skill(looked_up), "player device resolves WIL feat id")
+
+	var player_tray_driver := func() -> void:
+		var tray = await _await_route(_player_shell, "dice_tray_route", 2000)
+		if tray == null:
+			return
+		tray._on_roll_pressed()
+		await _wait_for(func(): return not tray._resolved.is_empty(), 3000)
+		tray.close(tray._resolved)
+	player_tray_driver.call_deferred()
+
+	var called_resolved = await _player_shell.checks.run_called(incoming, _hero(), looked_up)
+	check(called_resolved != null, "player resolves GM-called ability feat check")
+	if called_resolved != null:
+		check_eq(called_resolved.ordinary, _hero().get_ability(&"WIL"), "resolved against hero's WIL score")
+		check_eq(gm.session().check_count(wil_id), 1, "GM shortcut counter tracks called feat checks")

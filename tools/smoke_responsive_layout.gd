@@ -46,6 +46,7 @@ const SIZES := [
 	[360, 800, "small phone"],
 	[390, 844, "phone"],
 	[412, 915, "large phone"],
+	[1366, 688, "laptop maximised above taskbar"],
 	[1366, 728, "laptop maximised"],
 	[1366, 768, "laptop fullscreen"],
 	[1280, 720, "desktop default"],
@@ -268,6 +269,8 @@ func _route_specs(doc) -> Array:
 			# a Dictionary as "detail" makes it read .title off a Dictionary.
 			"palette": palette, "data": detail, "skill": first_skill,
 			"title": String(detail.get("name", "Skill")), "can_roll": true}},
+		{"name": "custom skill", "scene": load("res://scenes/ui/routes/custom_skill_route.tscn"), "props": {
+			"palette": palette, "rules": rules, "character": raw}},
 		{"name": "import character", "scene": load("res://scenes/ui/routes/import_character_route.tscn"), "props": {
 			"palette": palette, "store": _shell.store}},
 		{"name": "export character", "scene": load("res://scenes/ui/routes/export_character_route.tscn"), "props": {

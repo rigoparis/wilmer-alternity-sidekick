@@ -22,6 +22,7 @@ const NO_ABILITY := "All"
 var _palette: ThemePalette
 var _rules: AlternityRules
 var _character: Dictionary = {}
+var _include_fx: bool = false
 var _heading: String = "What should they roll?"
 
 ## Skills the GM reaches for most, offered above the search.
@@ -32,6 +33,7 @@ var _ability: String = NO_ABILITY
 var _list: VBoxContainer
 var _empty_note: Label
 var _shortcuts_grid: GridContainer
+var _feat_grid: GridContainer
 
 
 ## props:
@@ -44,6 +46,7 @@ func configure(props: Dictionary) -> void:
 	_rules = props.get("rules")
 	var given_char = props.get("character", {})
 	_character = given_char if typeof(given_char) == TYPE_DICTIONARY else {}
+	_include_fx = bool(props.get("include_fx", false))
 	_heading = String(props.get("title", _heading))
 	var given = props.get("shortcuts", [])
 	_shortcuts = given if typeof(given) == TYPE_ARRAY else []
@@ -83,7 +86,7 @@ func _build() -> void:
 	var search := SearchField.new()
 	search.name = "SkillSearch"
 	column.add_child(search)
-	search.setup(_palette, "Search skills")
+	search.setup(_palette, "Search skills or abilities")
 	search.query_changed.connect(func(text: String):
 		_query = text.strip_edges().to_lower()
 		_refresh())
@@ -197,6 +200,8 @@ func _is_wide() -> bool:
 func _ready() -> void:
 	if _shortcuts_grid != null:
 		_shortcuts_grid.columns = 3 if _is_wide() else 2
+	if _feat_grid != null and _feat_grid.get_child_count() > 1:
+		_feat_grid.columns = 3 if _is_wide() else 2
 
 
 func _refresh() -> void:
@@ -205,15 +210,53 @@ func _refresh() -> void:
 	for child in _list.get_children():
 		child.hide()
 		child.queue_free()
+	_feat_grid = null
 
 	var shown := 0
-	for broad in _rules.broad_skills:
+	var feat_rows: Array = []
+	for feat in _rules.feat_check_skills():
+		if _matches(feat):
+			feat_rows.append(feat)
+	if not feat_rows.is_empty():
+		Widgets.muted_text(_list, "Ability Feat Checks (+d4)", _palette, Widgets.FONT_CAPTION)
+		_feat_grid = GridContainer.new()
+		_feat_grid.columns = 1 if feat_rows.size() == 1 else (3 if _is_wide() else 2)
+		_feat_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_feat_grid.add_theme_constant_override("h_separation", Widgets.GAP_ROW)
+		_feat_grid.add_theme_constant_override("v_separation", Widgets.GAP_TIGHT)
+		_list.add_child(_feat_grid)
+		var eff_abilities: Dictionary = _rules.effective_abilities(_character) if not _character.is_empty() else {}
+		for feat in feat_rows:
+			var stat := String(feat.get("stat", ""))
+			var full_name := String(AlternityRules.ABILITY_NAMES.get(stat, stat))
+			var btn := Button.new()
+			btn.name = "FeatCheckButton_" + stat
+			if not eff_abilities.is_empty():
+				btn.text = "%s (%d)" % [full_name, AlternityNum.as_int(eff_abilities.get(stat, 10))]
+			else:
+				btn.text = "%s (%s)" % [full_name, stat]
+			btn.tooltip_text = "Roll %s (+d4)" % _rules.skill_label(feat)
+			btn.clip_text = true
+			btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			btn.custom_minimum_size = Vector2(0, 36)
+			btn.add_theme_stylebox_override("normal", Widgets.flat_style(_palette.surface_soft, _palette.accent, 6))
+			btn.add_theme_stylebox_override("hover", Widgets.flat_style(_palette.surface_soft.lightened(0.1), _palette.accent, 6))
+			btn.pressed.connect(func(): close(feat))
+			_feat_grid.add_child(btn)
+			shown += 1
+
+	var broad_list: Array = _rules.broad_skills_for_character(_character) if not _character.is_empty() else _rules.broad_skills
+	for broad in broad_list:
 		if typeof(broad) != TYPE_DICTIONARY:
 			continue
 		var rows: Array = []
 		if _matches(broad):
 			rows.append(broad)
-		for specialty in _rules.specialty_skills_by_broad_id.get(AlternityNum.as_int(broad.get("id", -1), -1), []):
+		var broad_id := AlternityNum.as_int(broad.get("id", -1), -1)
+		var spec_list: Array = _rules.specialty_skills_for_broad(_character, broad_id) if not _character.is_empty() else _rules.specialty_skills_by_broad_id.get(broad_id, [])
+		for specialty in spec_list:
 			if _matches(specialty):
 				rows.append(specialty)
 		if rows.is_empty():
@@ -223,6 +266,39 @@ func _refresh() -> void:
 		for skill in rows:
 			_build_row(skill)
 			shown += 1
+
+	if not _character.is_empty():
+		var standalone_rows: Array = []
+		for custom_spec in _rules.standalone_custom_specialties(_character):
+			if _matches(custom_spec):
+				standalone_rows.append(custom_spec)
+		if not standalone_rows.is_empty():
+			Widgets.muted_text(_list, "Custom Skills", _palette, Widgets.FONT_CAPTION)
+			for custom_skill in standalone_rows:
+				_build_row(custom_skill)
+				shown += 1
+
+	if _include_fx and not _character.is_empty() and _rules.fx.is_fx_active(_character):
+		var fx_rows: Array = []
+		for fx_item in _rules.fx.selected_fx_skills(_character):
+			if String(fx_item.get("type", "")) != "specialty":
+				continue
+			var fx_name := String(fx_item.get("name", ""))
+			if _rules.fx.is_fx_skill_permanent(_character, fx_name):
+				continue
+			if not _rules.is_entry_available(_character, fx_item):
+				continue
+			var fx_ability := String(fx_item.get("ability", ""))
+			if _ability != NO_ABILITY and not fx_ability.contains(_ability):
+				continue
+			if not _query.is_empty() and not fx_name.to_lower().contains(_query) and not String(fx_item.get("broad_skill", "")).to_lower().contains(_query):
+				continue
+			fx_rows.append(fx_item)
+		if not fx_rows.is_empty():
+			Widgets.muted_text(_list, "FX Powers", _palette, Widgets.FONT_CAPTION)
+			for fx_skill in fx_rows:
+				_build_row(fx_skill)
+				shown += 1
 
 	_empty_note.visible = shown == 0
 
@@ -234,7 +310,11 @@ func _matches(skill: Dictionary) -> bool:
 		return false
 	if _query.is_empty():
 		return true
-	return _rules.skill_label(skill).to_lower().contains(_query)
+	if _rules.skill_label(skill).to_lower().contains(_query):
+		return true
+	if _rules.is_feat_check_skill(skill):
+		return String(skill.get("stat", "")).to_lower().contains(_query) or "ability".contains(_query)
+	return false
 
 
 func _build_row(skill: Dictionary) -> void:

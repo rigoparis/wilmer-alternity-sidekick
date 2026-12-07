@@ -211,7 +211,14 @@ func _build_header(parent: Container) -> void:
 	title_box.add_child(heading)
 
 	var category := Label.new()
-	category.text = "ACTION CHECK (INITIATIVE)" if (_check != null and _check.skill_label.to_lower().contains("action check")) else ("SKILL CHECK" if _check != null else "DICE ROLL")
+	if _check != null and _check.skill_label.to_lower().contains("action check"):
+		category.text = "ACTION CHECK (INITIATIVE)"
+	elif _check != null and _check.skill_label.to_lower().contains("feat check"):
+		category.text = "ABILITY FEAT CHECK"
+	elif _check != null:
+		category.text = "SKILL CHECK"
+	else:
+		category.text = "DICE ROLL"
 	category.add_theme_color_override("font_color", _palette.muted)
 	category.add_theme_font_size_override("font_size", Widgets.FONT_CAPTION)
 	title_box.add_child(category)

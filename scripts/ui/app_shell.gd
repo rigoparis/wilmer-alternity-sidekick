@@ -78,6 +78,7 @@ var _touch_pass_enabled: bool = false
 func _ready() -> void:
 	set_process(false)
 	_touch_pass_enabled = OS.has_feature("mobile")
+	_configure_desktop_window()
 	# Most UI is assembled procedurally, including route rows that appear after a
 	# search. Watching additions keeps those new controls scroll-friendly too.
 	get_tree().node_added.connect(_on_tree_node_added)
@@ -228,6 +229,22 @@ func _on_palette_changed(palette: ThemePalette) -> void:
 	_rebuild_active_screen()
 
 
+func _configure_desktop_window() -> void:
+	# On desktop, open as a framed maximized window adopting the monitor's
+	# usable work area so neither the title bar nor the bottom of the app falls
+	# outside the screen or behind the taskbar. Skip mobile, headless runs, and
+	# test shells that drive explicit window sizes.
+	if OS.has_feature("mobile") or DisplayServer.get_name() == "headless":
+		return
+	if not store_directory.is_empty():
+		return
+	var window := get_window()
+	if window == null:
+		return
+	if window.mode != Window.MODE_MAXIMIZED:
+		window.mode = Window.MODE_MAXIMIZED
+
+
 func _compute_is_wide() -> bool:
 	return get_viewport_rect().size.x >= ModalHost.COMPACT_WIDTH
 
@@ -317,6 +334,7 @@ func _on_table_joined(transport: EnetTransport, campaign_name: String) -> void:
 	table = TableSession.new(transport, identity, store, rules, campaign_name)
 	table.leave_requested.connect(_leave_table)
 	checks.use_transport(transport)
+	checks.use_table(table)
 	set_process(true)
 
 	var doc := await _choose_committed_hero(campaign_name)
@@ -341,6 +359,7 @@ func _resume_last_table() -> bool:
 	table.leave_requested.connect(_leave_table)
 	transport.player_connected.connect(_on_resumed_table_connected)
 	checks.use_transport(transport)
+	checks.use_table(table)
 	set_process(true)
 
 	var character_file := String(saved.get("character_file", ""))

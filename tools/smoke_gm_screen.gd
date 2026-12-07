@@ -409,7 +409,10 @@ func _test_feed() -> void:
 
 	var lines: Array = []
 	for child in gm._feed_list.get_children():
-		lines.append(child.text)
+		if child is Label:
+			lines.append(child.text)
+		elif child.get_child_count() > 0 and child.get_child(0) is Label:
+			lines.append((child.get_child(0) as Label).text)
 	check_true(lines.size() > 0, "the feed renders the log")
 
 	# Newest first: mid-session the GM wants the last thing that happened.

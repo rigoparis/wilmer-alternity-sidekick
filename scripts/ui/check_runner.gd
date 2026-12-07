@@ -46,6 +46,7 @@ var _palette: ThemePalette
 ## The table, when there is one. Null means solo, which is a supported way to
 ## play rather than an error.
 var _transport: EnetTransport
+var _table: TableSession
 
 ## Rulings that arrived, keyed by check id, so a reply is matched to its request
 ## rather than to whatever was asked most recently.
@@ -74,12 +75,18 @@ func use_transport(transport: EnetTransport) -> void:
 		if _transport.check_ruled.is_connected(_on_check_ruled):
 			_transport.check_ruled.disconnect(_on_check_ruled)
 	_transport = transport
+	if _transport == null:
+		_table = null
 	_listening = false
 	_rulings.clear()
 	_pending_requests.clear()
 	if _transport != null:
 		_transport.check_ruled.connect(_on_check_ruled)
 		_listening = true
+
+
+func use_table(table_session: TableSession) -> void:
+	_table = table_session
 
 
 func has_table() -> bool:
@@ -103,6 +110,15 @@ func run(doc: CharacterDoc, skill: Dictionary, target_id: String = ""):
 		await _explain_unusable(skill, score)
 		return null
 
+	# Confirm FX cast options (recipients, track, extra FX) BEFORE requesting a
+	# GM difficulty ruling so a cancelled cast never wastes the GM's time.
+	var casting: Dictionary = {}
+	if _needs_fx_cast_route(doc, skill):
+		var chosen = await _prompt_fx_cast(doc, skill, target_id)
+		if not (chosen is Dictionary):
+			return null
+		casting = chosen
+
 	var check := SkillCheck.request(_local_player_id(), skill, score, _rules.skill_label(skill))
 
 	if has_table():
@@ -114,7 +130,7 @@ func run(doc: CharacterDoc, skill: Dictionary, target_id: String = ""):
 		if not await _ask_for_own_step(check):
 			return null
 
-	return await _throw(check, doc, skill, target_id)
+	return await _throw(check, doc, skill, target_id, casting)
 
 
 ## Roll a check the GM asked for. `check` arrives with its step already set.
@@ -288,26 +304,63 @@ func _ask_for_own_step(check: SkillCheck, note: String = "") -> bool:
 	return true
 
 
-func _throw(check: SkillCheck, doc: CharacterDoc, skill: Dictionary = {}, target_id: String = ""):
+func _needs_fx_cast_route(doc: CharacterDoc, skill: Dictionary) -> bool:
+	if doc == null or _rules == null or skill.is_empty():
+		return false
+	var fx_name := String(skill.get("name", ""))
+	return _rules.is_fx_skill(skill) and not _rules.fx.get_specialty_skill(fx_name).is_empty()
+
+
+func _fx_cast_targets(doc: CharacterDoc) -> Array:
+	var my_id := _local_player_id()
+	var targets: Array = [{"id": my_id, "name": doc.get_hero_name() + " (you)"}]
+	var seen: Dictionary = {my_id: true}
+	if has_table():
+		for seat in _transport.table_seats():
+			var id := String(seat.get("player_id", ""))
+			var hero := String(seat.get("character_name", ""))
+			if not id.is_empty() and not seen.has(id) and not hero.is_empty():
+				seen[id] = true
+				targets.append({"id": id, "name": hero})
+	if _table != null and _table.active_round != null:
+		for combatant in _table.active_round.combatants:
+			var cid := String(combatant.get("id", ""))
+			if cid.is_empty() or seen.has(cid):
+				continue
+			seen[cid] = true
+			var cname := String(combatant.get("name", "Combatant"))
+			if String(combatant.get("kind", "")) == ActionRound.KIND_NPC:
+				cname += " (NPC)"
+			targets.append({"id": cid, "name": cname})
+	return targets
+
+
+func _prompt_fx_cast(doc: CharacterDoc, skill: Dictionary, target_id: String = ""):
 	if _router == null:
 		return null
-	var casting: Dictionary = {}
+	var targets := _fx_cast_targets(doc)
+	return await _router.push(preload("res://scenes/ui/routes/fx_cast_route.tscn"), {
+		"palette": _palette,
+		"rules": _rules,
+		"character": doc.raw(),
+		"skill": skill,
+		"targets": targets,
+		"target_id": _local_player_id() if target_id.is_empty() else target_id,
+	})
+
+
+func _throw(check: SkillCheck, doc: CharacterDoc, skill: Dictionary = {}, target_id: String = "", preselected_casting: Dictionary = {}):
+	if _router == null:
+		return null
+	var casting: Dictionary = preselected_casting
 	var payment: Dictionary = {}
 	var fx_name := String(skill.get("name", ""))
-	if doc != null and _rules.is_fx_skill(skill) and not _rules.fx.get_specialty_skill(fx_name).is_empty():
-		var targets: Array = [{"id": _local_player_id(), "name": doc.get_hero_name() + " (you)"}]
-		if has_table():
-			for seat in _transport.table_seats():
-				var id := String(seat.get("player_id", ""))
-				var hero := String(seat.get("character_name", ""))
-				if id != _local_player_id() and not hero.is_empty():
-					targets.append({"id": id, "name": hero})
-		var selected = await _router.push(preload("res://scenes/ui/routes/fx_cast_route.tscn"), {
-			"palette": _palette, "rules": _rules, "character": doc.raw(),
-			"skill": skill, "targets": targets, "target_id": _local_player_id() if target_id.is_empty() else target_id})
-		if not selected is Dictionary:
-			return null
-		casting = selected
+	if _needs_fx_cast_route(doc, skill):
+		if casting.is_empty():
+			var selected = await _prompt_fx_cast(doc, skill, target_id)
+			if not (selected is Dictionary):
+				return null
+			casting = selected
 		payment = doc.apply([CharacterDoc.FX, CharacterDoc.DAMAGE], func(character):
 			return _rules.fx.pay_activation(character, fx_name, int(casting.get("extra", 0))))
 		if not bool(payment.get("ok", false)):
@@ -326,10 +379,21 @@ func _throw(check: SkillCheck, doc: CharacterDoc, skill: Dictionary = {}, target
 
 	var resolved := SkillCheck.from_dict(outcome["check"])
 	last_check = resolved.to_dict()
+	if outcome.get("control") is Dictionary:
+		last_check["control"] = (outcome["control"] as Dictionary).duplicate(true)
+	if outcome.get("situation") is Dictionary:
+		last_check["situation"] = (outcome["situation"] as Dictionary).duplicate(true)
 	_broadcast(resolved, outcome, doc)
 	if resolved.is_success() and not casting.is_empty():
 		await _apply_cast(doc, skill, resolved, casting)
 	return resolved
+
+
+func _deliver_fx_buff(doc: CharacterDoc, target_id: String, payload: Dictionary) -> void:
+	if has_table():
+		_transport.send_buff(target_id, payload)
+	else:
+		doc.apply([CharacterDoc.FX, CharacterDoc.DAMAGE], func(character): FxEffects.apply(character, payload, _rules))
 
 
 func _apply_cast(doc: CharacterDoc, skill: Dictionary, check: SkillCheck, casting: Dictionary) -> void:
@@ -343,23 +407,37 @@ func _apply_cast(doc: CharacterDoc, skill: Dictionary, check: SkillCheck, castin
 			return
 		healing_roll = last_notation.duplicate(true)
 	var targets: Array = casting.get("targets", [])
-	if not FxEffects.caster_self_damage(skill_name, targets.size()).is_empty():
+	var cost_count := maxi(1, targets.size())
+	if not FxEffects.caster_self_damage(skill_name, cost_count).is_empty():
 		doc.apply([CharacterDoc.DAMAGE], func(character):
-			FxEffects.apply_caster_self_damage(character, skill_name, targets.size()))
+			FxEffects.apply_caster_self_damage(character, skill_name, cost_count))
+	if FxEffects.can_self_heal(skill_name) and not FxEffects.can_target_ally(skill_name):
+		var self_payload := {
+			"cast_id": check.check_id,
+			"skill_name": skill_name,
+			"rank": rank,
+			"degree": check.degree(),
+			"track": track,
+			"healing_roll": healing_roll,
+			"caster_name": doc.get_hero_name(),
+			"target_name": doc.get_hero_name(),
+			"source_player_id": _local_player_id(),
+			"target_player_id": _local_player_id(),
+			"at": int(Time.get_unix_time_from_system()),
+		}
+		doc.apply([CharacterDoc.FX, CharacterDoc.DAMAGE], func(character): FxEffects.apply(character, self_payload, _rules))
+		return
 	for target in targets:
 		var payload := {
 			"cast_id": check.check_id, "skill_name": skill_name, "rank": rank,
-			"degree": check.degree(), "track": casting.get("track", "wound"),
+			"degree": check.degree(), "track": track,
 			"healing_roll": healing_roll, "caster_name": doc.get_hero_name(),
 			"target_name": target.get("name", "Character"), "at": int(Time.get_unix_time_from_system()),
 		}
 		var id := String(target.get("id", ""))
 		payload["source_player_id"] = _local_player_id()
 		payload["target_player_id"] = id
-		if has_table():
-			_transport.send_buff(id, payload)
-		else:
-			doc.apply([CharacterDoc.FX, CharacterDoc.DAMAGE], func(character): FxEffects.apply(character, payload, _rules))
+		_deliver_fx_buff(doc, id, payload)
 
 
 ## Send the settled result to the table, as a fact.

@@ -21,16 +21,19 @@ var _title: String = ""
 ## has nothing to roll.
 var _skill: Dictionary = {}
 var _can_roll: bool = false
+var _can_delete: bool = false
 
 
 ## props: palette, and either `detail` (a SkillDetail) or `data` (a raw record).
-##   skill     the catalog record, when this is a rollable skill
-##   can_roll  whether the sheet that opened this can roll a check
+##   skill       the catalog record, when this is a rollable skill
+##   can_roll    whether the sheet that opened this can roll a check
+##   can_delete  whether this custom skill can be deleted from here
 func configure(props: Dictionary) -> void:
 	_palette = props.get("palette", ThemePalette.new())
 	var skill = props.get("skill", {})
 	_skill = skill if typeof(skill) == TYPE_DICTIONARY else {}
 	_can_roll = bool(props.get("can_roll", false)) and not _skill.is_empty()
+	_can_delete = bool(props.get("can_delete", false)) and not _skill.is_empty()
 
 	var detail = props.get("detail", null)
 	if detail == null:
@@ -100,12 +103,36 @@ func _build(detail) -> void:
 	scroll_margin.add_child(view)
 	view.render(detail, _palette)
 
-	var close_button := Button.new()
-	close_button.text = "Close"
-	close_button.custom_minimum_size = Vector2(0, 44)
-	close_button.add_theme_stylebox_override("normal", Widgets.flat_style(_palette.surface_soft, _palette.border, 6))
-	close_button.pressed.connect(func(): close_route())
-	box.add_child(close_button)
+	if _can_delete:
+		var footer := HBoxContainer.new()
+		footer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		footer.add_theme_constant_override("separation", Widgets.GAP_ROW)
+		box.add_child(footer)
+
+		var delete_button := Button.new()
+		delete_button.name = "DeleteCustomSkillButton"
+		delete_button.text = "Delete Skill"
+		delete_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		delete_button.custom_minimum_size = Vector2(1, 44)
+		delete_button.add_theme_stylebox_override("normal", Widgets.flat_style(_palette.surface_soft, _palette.warning, 6))
+		delete_button.add_theme_color_override("font_color", _palette.warning)
+		delete_button.pressed.connect(func(): close({"delete": true, "skill": _skill}))
+		footer.add_child(delete_button)
+
+		var close_button := Button.new()
+		close_button.text = "Close"
+		close_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		close_button.custom_minimum_size = Vector2(1, 44)
+		close_button.add_theme_stylebox_override("normal", Widgets.flat_style(_palette.surface_soft, _palette.border, 6))
+		close_button.pressed.connect(func(): close_route())
+		footer.add_child(close_button)
+	else:
+		var close_button := Button.new()
+		close_button.text = "Close"
+		close_button.custom_minimum_size = Vector2(0, 44)
+		close_button.add_theme_stylebox_override("normal", Widgets.flat_style(_palette.surface_soft, _palette.border, 6))
+		close_button.pressed.connect(func(): close_route())
+		box.add_child(close_button)
 
 
 ## Named to avoid shadowing RouteScene.close() from inside the lambda above.

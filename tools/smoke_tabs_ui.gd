@@ -58,6 +58,7 @@ func _run() -> void:
 	await _test_custom_ability_target_spinbox()
 	await _test_durability_dazed_markers()
 	await _test_perks_flaws_rows_show_value_and_source()
+	await _test_ability_feat_check_ui()
 
 	finish()
 
@@ -919,3 +920,50 @@ func _test_durability_dazed_markers() -> void:
 	check_eq(mortal_tracker._boxes.get_child_count(), 5, "mortal tracker has exactly 5 boxes without marker")
 
 	tab.queue_free()
+
+
+func _test_ability_feat_check_ui() -> void:
+	var doc := Doc.new(_rules)
+	doc.set_ability(&"STR", 13)
+	var tab = _mount(TAB_SUMMARY, doc, false)
+	await process_frame
+
+	for ability in AlternityRules.ABILITIES:
+		var btn: Node = tab.find_child("RollFeatButton_" + String(ability), true, false)
+		check_true(btn != null and btn is Button, "Summary abilities table has feat roll button for %s" % ability)
+	tab.queue_free()
+
+	var picker_scene := preload("res://scenes/ui/routes/skill_pick_route.tscn")
+	var picker = picker_scene.instantiate()
+	root.add_child(picker)
+	picker.configure({
+		"palette": ThemePalette.new(),
+		"rules": _rules,
+		"character": doc.raw(),
+		"title": "What do you want to roll?",
+	})
+	await process_frame
+
+	for ability in AlternityRules.ABILITIES:
+		var fbtn: Node = picker.find_child("FeatCheckButton_" + String(ability), true, false)
+		check_true(fbtn != null and fbtn is Button, "SkillPickRoute lists feat check button for %s" % ability)
+
+	var str_btn: Button = picker.find_child("FeatCheckButton_STR", true, false) as Button
+	check_true(str_btn != null and str_btn.text.contains("13"), "player SkillPickRoute shows hero's effective STR score")
+
+	# Filtering by ability narrows feat checks to that ability.
+	picker._ability = "WIL"
+	picker._refresh()
+	await process_frame
+	check_true(picker.find_child("FeatCheckButton_WIL", true, false) != null, "WIL filter keeps Will feat check")
+	check_true(picker.find_child("FeatCheckButton_STR", true, false) == null, "WIL filter hides Strength feat check")
+
+	# Search matches ability abbreviation as well as name.
+	picker._ability = picker.NO_ABILITY
+	picker._query = "dex"
+	picker._refresh()
+	await process_frame
+	check_true(picker.find_child("FeatCheckButton_DEX", true, false) != null, "searching 'dex' matches Dexterity feat check")
+	check_true(picker.find_child("FeatCheckButton_STR", true, false) == null, "searching 'dex' hides Strength feat check")
+
+	picker.queue_free()

@@ -44,11 +44,14 @@ func _build_budget(container: Container) -> void:
 
 	var box := Widgets.section(container, "Budget", palette)
 
-	# Perks are paid for out of the same skill points everything else spends, so
-	# the spend is shown against what is actually available rather than alone.
+	# Perks and flaws share the single Skill Points pool with skills and
+	# achievement benefits, so show the shared pool bar first and the perk
+	# breakdown beneath it -- matching the Skills, Achievements, and FX tabs.
 	var summary := ctx.doc.summary()
-	var available := AlternityNum.as_int(summary.get("skill_points_used", 0)) 		+ AlternityNum.as_int(summary.get("skill_points_remaining", 0))
-	Widgets.progress_metric(box, "Perk points spent", rules.perk_points_used(raw), available, palette)
+	var sp_used := AlternityNum.as_int(summary.get("skill_points_used", 0))
+	var sp_left := AlternityNum.as_int(summary.get("skill_points_remaining", 0))
+	Widgets.progress_metric(box, "Skill points", sp_used, sp_used + sp_left, palette)
+	Widgets.metric(box, "Spent on perks", "%d SP" % rules.perk_points_used(raw), palette)
 
 	# The three-of-each limit applies to chosen perks and flaws; GM-given ones
 	# do not count against it, which is why the non_gm_* counts are used here.
@@ -156,8 +159,12 @@ func _build_selected_row(parent: Container, entry: Dictionary, kind: String) -> 
 	label.add_theme_font_size_override("font_size", Widgets.FONT_DETAIL)
 	row.add_child(label)
 
+	var via_achievement := is_perk and bool(entry.get("granted_by_achievement", false))
 	var cost := Label.new()
-	cost.text = ("%d SP" % value) if is_perk else ("+%d SP" % value)
+	if via_achievement:
+		cost.text = "Achievement"
+	else:
+		cost.text = ("%d SP" % value) if is_perk else ("+%d SP" % value)
 	cost.add_theme_color_override("font_color", palette.accent)
 	cost.add_theme_font_size_override("font_size", Widgets.FONT_DETAIL)
 	row.add_child(cost)
@@ -165,7 +172,11 @@ func _build_selected_row(parent: Container, entry: Dictionary, kind: String) -> 
 	var remove := Button.new()
 	remove.text = "Remove"
 	remove.custom_minimum_size = Vector2(84, 36)
-	remove.pressed.connect(func(): _remove(kind, entry_id))
+	if via_achievement:
+		remove.disabled = true
+		remove.tooltip_text = "Remove this perk from the Achievements tab."
+	else:
+		remove.pressed.connect(func(): _remove(kind, entry_id))
 	row.add_child(remove)
 
 	# Under the row rather than in it, so the name/cost/remove columns keep their
@@ -300,13 +311,16 @@ func _budget_text(selected_ids: Array, kind: String) -> String:
 		if parts.size() > 1:
 			pending += AlternityNum.as_int(parts[1])
 
+	var available: int = AlternityNum.as_int(
+		ctx.doc.summary().get("skill_points_remaining", 0)
+	)
 	if is_perk:
-		var spent: int = rules.perk_points_used(raw)
-		return "Spent %d SP  +  %d selected  =  %d SP  (%d / 3 perks)" % [
-			spent, pending, spent + pending, rules.non_gm_perk_count(raw) + selected_ids.size(),
+		var remaining := available - pending
+		return "Available %d SP  -  %d selected  =  %d SP remaining  (%d / 3 perks)" % [
+			available, pending, remaining, rules.non_gm_perk_count(raw) + selected_ids.size(),
 		]
 
-	var bonus: int = rules.flaw_skill_points_bonus(raw)
-	return "Gained +%d SP  +  %d selected  =  +%d SP  (%d / 3 flaws)" % [
-		bonus, pending, bonus + pending, rules.non_gm_flaw_count(raw) + selected_ids.size(),
+	var remaining := available + pending
+	return "Available %d SP  +  %d selected  =  %d SP remaining  (%d / 3 flaws)" % [
+		available, pending, remaining, rules.non_gm_flaw_count(raw) + selected_ids.size(),
 	]
