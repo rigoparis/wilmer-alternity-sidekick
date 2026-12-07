@@ -206,17 +206,19 @@ static func healing_roll_notation(skill_name: String, rank: int, track: String) 
 	return ""
 
 
-## Self-damage suffered by the caster on a successful cast, or {} if none.
+## Self-damage suffered by the caster, or {} if none.
+## `on_use = true` powers charge whenever the cast resolves (even on failure);
+## `on_use = false` powers (e.g. Battle spirits, per affected target) charge on success.
 static func caster_self_damage(skill_name: String, target_count: int) -> Dictionary:
 	match skill_name.strip_edges().to_lower():
 		"bloodlust":
-			return {"track": "wound", "points": 1}
+			return {"track": "wound", "points": 1, "on_use": true}
 		"lifeblood", "runs cold", "stigmata":
-			return {"track": "stun", "points": 1}
+			return {"track": "stun", "points": 1, "on_use": true}
 		"healing":
-			return {"track": "fatigue", "points": 1}
+			return {"track": "fatigue", "points": 1, "on_use": true}
 		"battle spirits":
-			return {"track": "stun", "points": maxi(0, target_count)}
+			return {"track": "stun", "points": maxi(0, target_count), "on_use": false}
 	return {}
 
 

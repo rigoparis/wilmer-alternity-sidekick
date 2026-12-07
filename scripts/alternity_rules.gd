@@ -1714,6 +1714,10 @@ func is_psionic_skill(skill: Dictionary) -> bool:
 ## Magic, Faith, or Super Hero). FX skills have string names and live in the FX
 ## catalog, not in the numbered skill catalog, so their id is always -1.
 func is_fx_skill(skill: Dictionary) -> bool:
+	# Numbered catalog skills and custom skills (id >= 0) are never FX powers,
+	# even when their name matches an FX specialty (e.g. a custom "Healing" skill).
+	if is_custom_skill(skill) or _as_int(skill.get("id", -1), -1) >= 0:
+		return false
 	var cat := String(skill.get("category", ""))
 	if cat in ["Arcane Magic", "Faith", "Super Hero"]:
 		return true

@@ -125,6 +125,17 @@ func _render_payload(parent: Container, data: Dictionary) -> int:
 		if typeof(ko_check) == TYPE_DICTIONARY and not (ko_check as Dictionary).is_empty():
 			_section_heading(parent, "Knockout check")
 			count += _render_check_bundle(parent, ko_check as Dictionary)
+		var failure_roll: Variant = details.get("weapon_failure_roll", {})
+		if typeof(failure_roll) == TYPE_DICTIONARY and not (failure_roll as Dictionary).is_empty():
+			_section_heading(parent, "Weapon failure")
+			count += _render_plain_roll(parent, failure_roll as Dictionary)
+			var failure_info: Variant = details.get("weapon_failure", {})
+			if typeof(failure_info) == TYPE_DICTIONARY and not (failure_info as Dictionary).is_empty():
+				var result_label := String((failure_info as Dictionary).get("result", "")).replace("_", " ").strip_edges()
+				var detail_text := String((failure_info as Dictionary).get("detail", "")).strip_edges()
+				var summary := "%s: %s" % [result_label.capitalize(), detail_text] if not result_label.is_empty() and not detail_text.is_empty() else (detail_text if not detail_text.is_empty() else result_label.capitalize())
+				if not summary.is_empty():
+					Widgets.muted_text(parent, summary, _palette, Widgets.FONT_CAPTION)
 		if count > 0:
 			return count
 

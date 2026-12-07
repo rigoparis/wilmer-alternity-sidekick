@@ -13,6 +13,19 @@ const TAB_ACHIEVEMENTS := preload("res://scenes/ui/tabs/tab_achievements.tscn")
 const CUSTOM_SKILL_ROUTE := preload("res://scenes/ui/routes/custom_skill_route.tscn")
 const SKILL_DETAIL_ROUTE := preload("res://scenes/ui/routes/skill_detail_route.tscn")
 const SKILL_PICK_ROUTE := preload("res://scenes/ui/routes/skill_pick_route.tscn")
+const FX_CAST_ROUTE := preload("res://scenes/ui/routes/fx_cast_route.tscn")
+const ROLL_DETAIL_ROUTE := preload("res://scenes/ui/routes/roll_detail_route.tscn")
+const NPC_SHEET_SCRIPT := preload("res://scripts/ui/routes/npc_sheet_route.gd")
+
+
+class FakeRouter extends UiRouter:
+	var responses: Array = []
+	func _init() -> void:
+		super._init(null)
+	func push(_scene: PackedScene, _props: Dictionary = {}, _presentation: int = Presentation.AUTO) -> Variant:
+		if responses.is_empty():
+			return null
+		return responses.pop_front()
 
 var _rules: AlternityRules
 
@@ -29,6 +42,7 @@ func _run() -> void:
 	await _test_unified_pool_ui()
 	await _test_custom_skills_rules_and_roundtrip()
 	await _test_custom_skills_ui_and_routes()
+	await _test_review_regressions()
 	_test_desktop_window_config()
 
 	finish()
@@ -312,6 +326,182 @@ func _test_custom_skills_ui_and_routes() -> void:
 	var del_btn := detail_route.find_child("DeleteCustomSkillButton", true, false)
 	check_true(del_btn != null and del_btn is Button, "SkillDetailRoute shows Delete Skill button for custom skills")
 	detail_route.queue_free()
+	await process_frame
+
+
+func _test_review_regressions() -> void:
+	# 1. Custom skill sharing an FX power's name ("Healing") is not misclassified as FX.
+	var doc := CharacterDoc.new(_rules)
+	var custom_res: Dictionary = doc.apply(CharacterDoc.ALL, func(c):
+		return _rules.add_custom_skill(c, {
+			"name": "Healing",
+			"type": "specialty",
+			"stat": "INT",
+			"broad_id": -1,
+			"base_price": 3,
+			"description": "Custom non-FX medical healing.",
+		})
+	)
+	var custom_id := AlternityNum.as_int(custom_res.get("id", -1), -1)
+	var custom_healing := _rules.get_skill_by_id(custom_id, doc.raw())
+	check_false(_rules.is_fx_skill(custom_healing), "custom skill named Healing is not classified as FX")
+	var custom_score := _rules.skill_score(doc.raw(), custom_healing)
+	check_true(bool(custom_score.get("usable", false)), "custom Healing skill is usable without Chi broad")
+	check_eq(AlternityNum.as_int(custom_score.get("ordinary", 0)), 11, "custom Healing scores INT (10) + rank (1)")
+	check_eq(String(custom_score.get("die", "")), "+d0", "custom Healing uses specialty +d0 die")
+	var runner := CheckRunner.new(_rules, null, ThemePalette.new())
+	check_false(runner._needs_fx_cast_route(doc, custom_healing), "custom Healing does not trigger FX cast route")
+
+	# 2. NPC casting deduplicates encounter participants by stable ID.
+	var session := CampaignSession.new("Dedup Test")
+	var npc_a_dict := _rules.default_character()
+	npc_a_dict["hero_name"] = "Shaman A"
+	var npc_a_id := session.add_npc(npc_a_dict)
+	var npc_b_dict := _rules.default_character()
+	npc_b_dict["hero_name"] = "Scout B"
+	var npc_b_id := session.add_npc(npc_b_dict)
+	var fight := ActionRound.new()
+	fight.add_combatant(npc_a_id, "Shaman A", 2, ActionRound.KIND_NPC)
+	fight.add_combatant(npc_b_id, "Scout B", 2, ActionRound.KIND_NPC)
+	session.set_round(fight.to_dict())
+
+	var npc_checks = NPC_SHEET_SCRIPT.NpcChecks.new(_rules, null, ThemePalette.new())
+	npc_checks.session = session
+	npc_checks.npc_id = npc_a_id
+	var npc_a_doc := CharacterDoc.from_dict(_rules, session.npcs[npc_a_id])
+	var targets: Array = npc_checks._fx_cast_targets(npc_a_doc)
+	var a_count := 0
+	var b_count := 0
+	for t in targets:
+		if String(t.get("id", "")) == npc_a_id:
+			a_count += 1
+		elif String(t.get("id", "")) == npc_b_id:
+			b_count += 1
+	check_eq(a_count, 1, "NPC caster appears once even when also in encounter public_seats")
+	check_eq(b_count, 1, "other encounter NPC appears once in FX cast targets")
+
+	var fx_cast = FX_CAST_ROUTE.instantiate()
+	root.add_child(fx_cast)
+	var fort_doc := CharacterDoc.new(_rules)
+	fort_doc.apply(CharacterDoc.ALL, func(c):
+		_rules.fx.set_fx_talent(c, true)
+		_rules.fx.set_energy_pool(c, 8)
+		_rules.fx.add_fx_skill(c, "Necromancy")
+		_rules.fx.add_fx_skill(c, "Fortitude")
+	)
+	fx_cast.configure({
+		"palette": ThemePalette.new(),
+		"rules": _rules,
+		"character": fort_doc.raw(),
+		"skill": _rules.fx.get_specialty_skill("Fortitude"),
+		"targets": [
+			{"id": npc_a_id, "name": "Shaman A (self)"},
+			{"id": npc_a_id, "name": "Shaman A"},
+		],
+		"target_id": npc_a_id,
+	})
+	await process_frame
+	check_eq(fx_cast._targets.size(), 1, "FxCastRoute deduplicates targets and respects 1-recipient limit")
+	fx_cast.queue_free()
+
+	# 3. Failed Healing cast still charges 1 fatigue; cancelled cast charges 0 and refunds FX;
+	#    successful Healing cast charges 1 fatigue once (not twice); failed Battle spirits charges 0 stun.
+	var chi_doc := CharacterDoc.new(_rules)
+	chi_doc.apply(CharacterDoc.ALL, func(c):
+		_rules.fx.set_fx_talent(c, true)
+		_rules.fx.set_energy_pool(c, 10)
+		_rules.fx.add_fx_skill(c, "Chi")
+		_rules.fx.add_fx_skill(c, "Healing")
+		c["damage"]["wound"] = 4
+	)
+	var fx_healing := _rules.fx.get_specialty_skill("Healing")
+	var fake_router := FakeRouter.new()
+	var fx_runner := CheckRunner.new(_rules, fake_router, ThemePalette.new())
+
+	# 3a. Forced failed cast -> 1 FX spent, 1 fatigue charged, wounds unchanged.
+	var fail_check := SkillCheck.new("hero", SkillCheck.ORIGIN_PLAYER)
+	fail_check.accept(_rules.skill_score(chi_doc.raw(), fx_healing))
+	fail_check.rule(0)
+	var failed_copy := SkillCheck.from_dict(fail_check.to_dict())
+	failed_copy.resolve({"control_die": 19, "situation_roll": 0, "total": 19, "target_score": 11, "degree": "Failure", "is_success": false})
+	fake_router.responses = [{"check": failed_copy.to_dict()}]
+	await fx_runner._throw(fail_check, chi_doc, fx_healing, "", {"targets": [], "track": "wound", "extra": 0})
+	check_eq(_rules.fx.energy_used(chi_doc.raw()), 1, "failed Healing cast spends 1 FX")
+	check_eq(AlternityNum.as_int(chi_doc.raw()["damage"]["fatigue"]), 1, "failed Healing cast charges 1 fatigue")
+	check_eq(AlternityNum.as_int(chi_doc.raw()["damage"]["wound"]), 4, "failed Healing cast does not heal wounds")
+
+	# 3b. Cancelled cast -> FX refunded, no additional fatigue.
+	fake_router.responses = [null]
+	await fx_runner._throw(fail_check, chi_doc, fx_healing, "", {"targets": [], "track": "wound", "extra": 0})
+	check_eq(_rules.fx.energy_used(chi_doc.raw()), 1, "cancelled Healing cast refunds FX")
+	check_eq(AlternityNum.as_int(chi_doc.raw()["damage"]["fatigue"]), 1, "cancelled Healing cast charges no fatigue")
+
+	# 3c. Forced successful cast -> 1 more FX, 1 more fatigue (not 2!), wounds healed.
+	var ok_check := SkillCheck.new("hero", SkillCheck.ORIGIN_PLAYER)
+	ok_check.accept(_rules.skill_score(chi_doc.raw(), fx_healing))
+	ok_check.rule(0)
+	var ok_copy := SkillCheck.from_dict(ok_check.to_dict())
+	ok_copy.resolve({"control_die": 5, "situation_roll": 0, "total": 5, "target_score": 11, "degree": "Good", "is_success": true})
+	fake_router.responses = [{"check": ok_copy.to_dict()}]
+	await fx_runner._throw(ok_check, chi_doc, fx_healing, "", {"targets": [], "track": "wound", "extra": 0})
+	check_eq(_rules.fx.energy_used(chi_doc.raw()), 2, "successful Healing cast spends 1 FX")
+	check_eq(AlternityNum.as_int(chi_doc.raw()["damage"]["fatigue"]), 2, "successful Healing cast charges 1 fatigue once")
+	check_eq(AlternityNum.as_int(chi_doc.raw()["damage"]["wound"]), 1, "successful Healing Good heals 3 wounds")
+
+	# 3d. Failed Battle spirits cast affects 0 targets -> 0 stun charged.
+	var bs_doc := CharacterDoc.new(_rules)
+	bs_doc.apply(CharacterDoc.ALL, func(c):
+		c["setting"] = "Dark*Matter"
+		_rules.fx.set_fx_talent(c, true)
+		_rules.fx.set_energy_pool(c, 8)
+		_rules.fx.add_fx_skill(c, "Incantation")
+		_rules.fx.add_fx_skill(c, "Battle spirits")
+	)
+	var fx_bs := _rules.fx.get_specialty_skill("Battle spirits")
+	var bs_check := SkillCheck.new("hero", SkillCheck.ORIGIN_PLAYER)
+	bs_check.accept(_rules.skill_score(bs_doc.raw(), fx_bs))
+	bs_check.rule(0)
+	var bs_fail := SkillCheck.from_dict(bs_check.to_dict())
+	bs_fail.resolve({"control_die": 19, "situation_roll": 0, "total": 19, "target_score": 11, "degree": "Failure", "is_success": false})
+	fake_router.responses = [{"check": bs_fail.to_dict()}]
+	await fx_runner._throw(bs_check, bs_doc, fx_bs, "", {"targets": [{"id": "p1", "name": "Ally"}], "track": "wound", "extra": 0})
+	check_eq(_rules.fx.energy_used(bs_doc.raw()), 1, "failed Battle spirits spends 1 FX")
+	check_eq(AlternityNum.as_int(bs_doc.raw()["damage"]["stun"]), 0, "failed Battle spirits charges 0 stun")
+
+	# 4. RollDetailRoute renders weapon_failure_roll on critical failure attack events.
+	var roll_route = ROLL_DETAIL_ROUTE.instantiate()
+	root.add_child(roll_route)
+	roll_route.configure({
+		"palette": ThemePalette.new(),
+		"event": {
+			"kind": CampaignSession.EVENT_ATTACK,
+			"payload": {
+				"attacker_name": "Vex",
+				"weapon_name": "9mm Pistol",
+				"details": {
+					"to_hit": {
+						"control": {"notation": "d20", "dice": [20], "total": 20},
+						"situation": {"notation": "+d0", "dice": [], "total": 0},
+						"graded": {"total": 20, "degree": "Critical Failure"},
+					},
+					"weapon_failure_roll": {
+						"results": [{"notation": "d8", "dice": [6], "total": 6}],
+						"total": 6,
+					},
+					"weapon_failure": {
+						"result": "jammed",
+						"detail": "Weapon jams and must be cleared.",
+					},
+				},
+			},
+		},
+	})
+	await process_frame
+	var roll_labels := _labels_in(roll_route)
+	check_true(_any_label_contains(roll_labels, "Weapon failure"), "RollDetailRoute shows Weapon failure section")
+	check_true(_any_label_contains(roll_labels, "d8: [6]"), "RollDetailRoute shows weapon failure d8 roll")
+	check_true(_any_label_contains(roll_labels, "Jammed"), "RollDetailRoute shows weapon failure detail")
+	roll_route.queue_free()
 	await process_frame
 
 

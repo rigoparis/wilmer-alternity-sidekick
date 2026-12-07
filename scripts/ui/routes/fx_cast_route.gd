@@ -48,11 +48,18 @@ func configure(props: Dictionary) -> void:
 	if support:
 		Widgets.text(body, "Recipients", _palette)
 		Widgets.muted_text(body, "Choose only characters in range. Use the power's description for touch, duration, and other requirements.", _palette, Widgets.FONT_CAPTION)
+		var seen_ids: Dictionary = {}
 		for target in recipients:
+			if typeof(target) != TYPE_DICTIONARY:
+				continue
+			var id := String(target.get("id", ""))
+			if not id.is_empty():
+				if seen_ids.has(id):
+					continue
+				seen_ids[id] = true
 			var toggle := Widgets.toggle_row(body, String(target.get("name", "Character")), false, _palette, false, true)
 			toggles.append(toggle)
-			var id := String(target.get("id", ""))
-			if id == selected:
+			if id == selected and _targets.size() < limit:
 				toggle.set_pressed_no_signal(true)
 				_targets.append(target)
 			toggle.toggled.connect(func(pressed: bool):
@@ -82,7 +89,13 @@ func configure(props: Dictionary) -> void:
 	if not self_cost.is_empty():
 		var cost_track := String(self_cost.get("track", "")).capitalize()
 		var cost_pts := AlternityNum.as_int(self_cost.get("points", 0))
-		var cost_note := "Caster cost: %d %s per recipient on success." % [cost_pts, cost_track] if skill_name.to_lower() == "battle spirits" else "Caster cost: %d %s on success." % [cost_pts, cost_track]
+		var cost_note: String
+		if bool(self_cost.get("on_use", false)):
+			cost_note = "Caster cost: %d %s per use (even if the check fails)." % [cost_pts, cost_track]
+		elif skill_name.to_lower() == "battle spirits":
+			cost_note = "Caster cost: %d %s per recipient on success." % [cost_pts, cost_track]
+		else:
+			cost_note = "Caster cost: %d %s on success." % [cost_pts, cost_track]
 		Widgets.muted_text(body, cost_note, _palette, Widgets.FONT_CAPTION)
 	var cost := rules.fx.fx_activation_cost(character, skill_name)
 	var base_cost := AlternityNum.as_int(cost.get("total", 0))

@@ -384,8 +384,16 @@ func _throw(check: SkillCheck, doc: CharacterDoc, skill: Dictionary = {}, target
 	if outcome.get("situation") is Dictionary:
 		last_check["situation"] = (outcome["situation"] as Dictionary).duplicate(true)
 	_broadcast(resolved, outcome, doc)
-	if resolved.is_success() and not casting.is_empty():
-		await _apply_cast(doc, skill, resolved, casting)
+	if not casting.is_empty():
+		var targets: Array = casting.get("targets", [])
+		var cost_count := maxi(1, targets.size())
+		var self_cost := FxEffects.caster_self_damage(fx_name, cost_count)
+		if not self_cost.is_empty() and bool(self_cost.get("on_use", false)):
+			doc.apply([CharacterDoc.DAMAGE], func(character):
+				FxEffects.apply_caster_self_damage(character, fx_name, cost_count)
+				_rules.clamp_trackers(character))
+		if resolved.is_success():
+			await _apply_cast(doc, skill, resolved, casting)
 	return resolved
 
 
@@ -408,9 +416,11 @@ func _apply_cast(doc: CharacterDoc, skill: Dictionary, check: SkillCheck, castin
 		healing_roll = last_notation.duplicate(true)
 	var targets: Array = casting.get("targets", [])
 	var cost_count := maxi(1, targets.size())
-	if not FxEffects.caster_self_damage(skill_name, cost_count).is_empty():
+	var self_cost := FxEffects.caster_self_damage(skill_name, cost_count)
+	if not self_cost.is_empty() and not bool(self_cost.get("on_use", false)):
 		doc.apply([CharacterDoc.DAMAGE], func(character):
-			FxEffects.apply_caster_self_damage(character, skill_name, cost_count))
+			FxEffects.apply_caster_self_damage(character, skill_name, cost_count)
+			_rules.clamp_trackers(character))
 	if FxEffects.can_self_heal(skill_name) and not FxEffects.can_target_ally(skill_name):
 		var self_payload := {
 			"cast_id": check.check_id,

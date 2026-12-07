@@ -93,18 +93,21 @@ class NpcChecks extends CheckRunner:
 
 	func _fx_cast_targets(doc: CharacterDoc) -> Array:
 		var targets: Array = [{"id": npc_id, "name": doc.get_hero_name() + " (self)"}]
+		var seen: Dictionary = {npc_id: true}
 		if session == null:
 			return targets
 		for other_id in session.npcs:
 			var oid := String(other_id)
-			if oid == npc_id:
+			if oid.is_empty() or seen.has(oid):
 				continue
+			seen[oid] = true
 			var oname := String(session.npcs[oid].get("hero_name", "NPC"))
 			targets.append({"id": oid, "name": oname + " (NPC)"})
 		for seat in session.public_seats():
 			var pid := String(seat.get("player_id", ""))
 			var hero := String(seat.get("character_name", ""))
-			if not pid.is_empty() and not hero.is_empty():
+			if not pid.is_empty() and not seen.has(pid) and not hero.is_empty():
+				seen[pid] = true
 				targets.append({"id": pid, "name": hero})
 		return targets
 
