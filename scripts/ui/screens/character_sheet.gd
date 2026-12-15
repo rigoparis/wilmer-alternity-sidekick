@@ -112,6 +112,7 @@ func setup(ctx: SheetContext, store: CharacterStore) -> void:
 		_ctx.table.attack_arrived.connect(_on_table_attack_arrived)
 		_ctx.table.attack_resolved.connect(_on_table_attack_resolved)
 		_ctx.table.ap_applied.connect(_on_table_ap_applied)
+		_ctx.table.perk_flaw_applied.connect(_on_table_perk_flaw_applied)
 		_ctx.table.buff_applied.connect(_on_table_buff_applied)
 		_ctx.table.scene_ended.connect(_on_table_scene_ended)
 		_ctx.table.trouble.connect(_on_table_trouble)
@@ -144,6 +145,7 @@ func _exit_tree() -> void:
 			[_ctx.table.attack_arrived, _on_table_attack_arrived],
 			[_ctx.table.attack_resolved, _on_table_attack_resolved],
 			[_ctx.table.ap_applied, _on_table_ap_applied],
+			[_ctx.table.perk_flaw_applied, _on_table_perk_flaw_applied],
 			[_ctx.table.buff_applied, _on_table_buff_applied],
 			[_ctx.table.scene_ended, _on_table_scene_ended],
 			[_ctx.table.trouble, _on_table_trouble],
@@ -624,6 +626,11 @@ func _on_banner_roll_pressed() -> void:
 			_select_tab("table")
 
 		BannerType.NOTIFICATION:
+			if bool(_current_notification.get("reconnect_action", false)) and _ctx != null and _ctx.table != null:
+				_ctx.table.reconnect_now()
+				_refresh_incoming_banner()
+				_refresh_tab_badges()
+				return
 			var target_tab := String(_current_notification.get("target_tab", ""))
 			_notifications.erase(_current_notification)
 			if not target_tab.is_empty():
@@ -740,6 +747,18 @@ func _refresh_tab_badges() -> void:
 		else:
 			btn_sum.text = "Summary"
 
+	if _buttons.has("perks_flaws"):
+		var btn_pf: Button = _buttons["perks_flaws"]
+		var has_pf_notif := false
+		for notif in _notifications:
+			if String(notif.get("target_tab", "")) == "perks_flaws":
+				has_pf_notif = true
+				break
+		if has_pf_notif:
+			btn_pf.text = "Perks/Flaws (!)"
+		else:
+			btn_pf.text = "Perks/Flaws"
+
 
 func _on_table_check_arrived(_check: SkillCheck) -> void:
 	_refresh_incoming_banner()
@@ -800,6 +819,16 @@ func _on_table_ap_applied(amount: int, reason: String) -> void:
 	notify_character_change(ICON_DICE, msg, "View Achievements", "achievements", false, amount)
 
 
+func _on_table_perk_flaw_applied(kind: String, option_name: String, reason: String) -> void:
+	var kind_label := "perk" if kind == "perk" else "flaw"
+	var msg: String
+	if reason.is_empty():
+		msg = "The GM gave you the %s: %s (GM-given)." % [kind_label, option_name]
+	else:
+		msg = "The GM gave you the %s: %s -- \"%s\" (GM-given)." % [kind_label, option_name, reason]
+	notify_character_change(ICON_DICE, msg, "View Perks/Flaws", "perks_flaws", kind == "flaw")
+
+
 func _on_table_buff_applied(buff: Dictionary) -> void:
 	var caster := String(buff.get("caster_name", "An ally")).strip_edges()
 	if caster.is_empty():
@@ -824,7 +853,21 @@ func _on_table_scene_ended(stun_cleared: int) -> void:
 
 
 func _on_table_trouble(message: String) -> void:
-	notify_character_change(ICON_DICE, message, "Open Table", "table", true)
+	var is_disconnect := message.contains("Reconnecting") or message.contains("Lost the connection")
+	var can_reconn := is_disconnect and _ctx != null and _ctx.table != null and _ctx.table.can_reconnect()
+	notify_character_change(
+		ICON_DICE,
+		message,
+		"Reconnect" if can_reconn else "Open Table",
+		"table",
+		true
+	)
+	if is_disconnect:
+		for notif in _notifications:
+			if String(notif.get("message", "")) == message:
+				notif["clear_on_reconnect"] = true
+				if can_reconn:
+					notif["reconnect_action"] = true
 
 
 func _on_table_round_changed() -> void:
@@ -838,6 +881,12 @@ func _on_table_action_check_wanted() -> void:
 
 
 func _on_table_changed() -> void:
+	if _ctx != null and _ctx.table != null and _ctx.table.is_connected_to_table():
+		var remaining: Array[Dictionary] = []
+		for notif in _notifications:
+			if not bool(notif.get("clear_on_reconnect", false)):
+				remaining.append(notif)
+		_notifications = remaining
 	_refresh_incoming_banner()
 	_refresh_tab_badges()
 

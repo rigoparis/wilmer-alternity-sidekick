@@ -160,9 +160,12 @@ func _build_selected_row(parent: Container, entry: Dictionary, kind: String) -> 
 	row.add_child(label)
 
 	var via_achievement := is_perk and bool(entry.get("granted_by_achievement", false))
+	var via_gm := bool(entry.get("gm_given", false))
 	var cost := Label.new()
 	if via_achievement:
 		cost.text = "Achievement"
+	elif via_gm:
+		cost.text = "GM-given"
 	else:
 		cost.text = ("%d SP" % value) if is_perk else ("+%d SP" % value)
 	cost.add_theme_color_override("font_color", palette.accent)
@@ -232,8 +235,13 @@ func _open_catalog(kind: String) -> void:
 ## One entry per cost tier, so a perk offering 4 or 8 points appears twice with
 ## its price rather than needing a second picker to choose between them.
 func _catalog_entries(kind: String) -> Array:
-	var rules: AlternityRules = ctx.rules
-	var raw := ctx.doc.raw()
+	return build_catalog_entries(ctx.rules, ctx.doc.raw(), kind)
+
+
+## Shared catalog builder for both the player's Perks/Flaws tab and the GM's
+## Give Perk / Give Flaw picker so both filter through `rules.is_entry_available`
+## and label graded severities identically.
+static func build_catalog_entries(rules: AlternityRules, raw: Dictionary, kind: String) -> Array:
 	var is_perk := kind == "perk"
 	var source: Dictionary = rules.perks_by_id if is_perk else rules.flaws_by_id
 
@@ -252,7 +260,7 @@ func _catalog_entries(kind: String) -> Array:
 
 		# Graded flaws and perks come in several severities. Each row indicates its grade/severity.
 		var graded := options.size() > 1
-		var severities := _severity_names(options, id)
+		var severities := severity_names(options, id)
 		for index in options.size():
 			var value := AlternityNum.as_int(options[index])
 			var display := String(definition.get("name", id))
@@ -275,7 +283,7 @@ func _catalog_entries(kind: String) -> Array:
 
 
 ## Severity labels for a graded flaw or perk, or an empty array if priced by default.
-func _severity_names(options: Array, option_id: String = "") -> Array:
+static func severity_names(options: Array, option_id: String = "") -> Array:
 	var vals := []
 	for o in options:
 		vals.append(AlternityNum.as_int(o))

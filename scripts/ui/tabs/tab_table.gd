@@ -24,6 +24,7 @@ const SKILL_PICK_ROUTE := preload("res://scenes/ui/routes/skill_pick_route.tscn"
 const SKILL_DODGE := AlternityRulesCombat.SKILL_DODGE
 
 var _status: Label
+var _reconnect_btn: Button
 var _checks_body: VBoxContainer
 var _combat_body: VBoxContainer
 var _chat_field: LineEdit
@@ -44,6 +45,7 @@ func unbind() -> void:
 		for sig_pair in [
 			[table.changed, _on_table_changed],
 			[table.ap_applied, _on_ap_applied],
+			[table.perk_flaw_applied, _on_perk_flaw_applied],
 			[table.scene_ended, _on_scene_ended],
 			[table.trouble, _on_trouble],
 			[table.round_changed, _on_round_changed],
@@ -73,6 +75,7 @@ func build(container: Container) -> void:
 	if not table.changed.is_connected(_on_table_changed):
 		table.changed.connect(_on_table_changed)
 		table.ap_applied.connect(_on_ap_applied)
+		table.perk_flaw_applied.connect(_on_perk_flaw_applied)
 		table.scene_ended.connect(_on_scene_ended)
 		table.trouble.connect(_on_trouble)
 		table.round_changed.connect(_on_round_changed)
@@ -99,9 +102,17 @@ func _build_status(container: Container, table: TableSession) -> void:
 	_status = Widgets.text(section, _status_text(table), ctx.palette, Widgets.FONT_BODY)
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.custom_minimum_size = Vector2(1, 0)
-	_status.add_theme_color_override(
-		"font_color", ctx.palette.accent if table.is_connected_to_table() else ctx.palette.warning
-	)
+
+	_reconnect_btn = Button.new()
+	_reconnect_btn.name = "ReconnectTableButton"
+	_reconnect_btn.text = "Reconnect"
+	_reconnect_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_reconnect_btn.custom_minimum_size = Vector2(0, 38)
+	_reconnect_btn.clip_text = true
+	_reconnect_btn.add_theme_stylebox_override("normal", Widgets.flat_style(ctx.palette.surface_soft, ctx.palette.accent, 6))
+	_reconnect_btn.pressed.connect(_on_reconnect_pressed)
+	section.add_child(_reconnect_btn)
+	_update_status_view(table)
 
 	# Which hero is committed. A player who joined with the wrong character
 	# should be able to see that at a glance rather than discover it when the GM
@@ -123,7 +134,26 @@ func _build_status(container: Container, table: TableSession) -> void:
 func _status_text(table: TableSession) -> String:
 	if table.is_connected_to_table():
 		return "At the table."
+	if table.is_reconnecting():
+		return "Reconnecting to the GM... Your character is still yours to edit."
 	return "Not connected. Your character is still yours to edit; nothing reaches the GM until you rejoin."
+
+
+func _update_status_view(table: TableSession) -> void:
+	if _status != null and is_instance_valid(_status):
+		_status.text = _status_text(table)
+		_status.add_theme_color_override(
+			"font_color", ctx.palette.accent if table.is_connected_to_table() else ctx.palette.warning
+		)
+	if _reconnect_btn != null and is_instance_valid(_reconnect_btn):
+		_reconnect_btn.visible = not table.is_connected_to_table() and table.can_reconnect()
+
+
+func _on_reconnect_pressed() -> void:
+	if ctx == null or ctx.table == null:
+		return
+	ctx.table.reconnect_now()
+	_update_status_view(ctx.table)
 
 
 ## Checks requested by the GM.
@@ -799,8 +829,7 @@ func _on_table_changed() -> void:
 	_render_feed(ctx.table)
 	_render_roster()
 	_render_called_checks(ctx.table)
-	if _status != null and is_instance_valid(_status):
-		_status.text = _status_text(ctx.table)
+	_update_status_view(ctx.table)
 
 
 func _render_roster() -> void:
@@ -809,24 +838,166 @@ func _render_roster() -> void:
 	for child in _roster_body.get_children():
 		_roster_body.remove_child(child)
 		child.queue_free()
-	if ctx.table.transport == null:
+	if ctx == null or ctx.table == null or ctx.table.transport == null:
 		return
+
+	var my_id: String = ctx.table.transport.local_player_id()
+	var can_cast_fx := not _ally_fx_entries().is_empty()
+	var party: Array = []
+	var npcs: Array = []
 	for seat in ctx.table.transport.table_seats():
-		var hero := String(seat.get("character_name", ""))
+		if typeof(seat) != TYPE_DICTIONARY or bool(seat.get("is_gm", false)):
+			continue
+		var hero := String(seat.get("character_name", "")).strip_edges()
 		if hero.is_empty():
 			continue
-		var id := String(seat.get("player_id", ""))
-		var card := Widgets.section(_roster_body, hero, ctx.palette)
-		Widgets.muted_text(card, String(seat.get("player_name", "")), ctx.palette, Widgets.FONT_CAPTION)
-		var cast := _small_button("Cast on " + hero, _cast_on.bind(id))
-		cast.name = "CastOn_" + id
-		cast.disabled = not ctx.can_roll() or not ctx.table.is_connected_to_table()
-		card.add_child(cast)
+		if bool(seat.get("is_npc", false)):
+			npcs.append(seat)
+		else:
+			party.append(seat)
+
+	if party.is_empty() and npcs.is_empty():
+		Widgets.muted_text(_roster_body, "No characters at the table yet.", ctx.palette, Widgets.FONT_CAPTION)
+		layout_changed.emit()
+		return
+
+	if not party.is_empty():
+		var party_grid := GridContainer.new()
+		party_grid.columns = 2 if ctx.is_wide_layout else 1
+		party_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		party_grid.add_theme_constant_override("h_separation", Widgets.GAP_ROW)
+		party_grid.add_theme_constant_override("v_separation", Widgets.GAP_ROW)
+		_roster_body.add_child(party_grid)
+		for seat in party:
+			_build_roster_member_card(party_grid, seat, can_cast_fx, my_id)
+
+	if not npcs.is_empty():
+		Widgets.subheading(_roster_body, "In combat", ctx.palette)
+		var npc_grid := GridContainer.new()
+		npc_grid.columns = 2 if ctx.is_wide_layout else 1
+		npc_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		npc_grid.add_theme_constant_override("h_separation", Widgets.GAP_ROW)
+		npc_grid.add_theme_constant_override("v_separation", Widgets.GAP_ROW)
+		_roster_body.add_child(npc_grid)
+		for seat in npcs:
+			_build_roster_member_card(npc_grid, seat, can_cast_fx, my_id)
+
 	layout_changed.emit()
 
 
-func _cast_on(target_id: String) -> void:
+func _build_roster_member_card(
+	parent: Container,
+	seat: Dictionary,
+	can_cast_fx: bool,
+	my_id: String
+) -> void:
+	var id := String(seat.get("player_id", ""))
+	var hero := String(seat.get("character_name", "Character")).strip_edges()
+	var player_name := String(seat.get("player_name", "")).strip_edges()
+	var is_npc := bool(seat.get("is_npc", false))
+	var is_me := not is_npc and id == my_id
+	var connected := (ctx.table.is_connected_to_table() if (ctx != null and ctx.table != null) else false) if is_me else bool(seat.get("connected", true))
+	var condition := String(seat.get("condition", ""))
+	var injured := bool(seat.get("injured", false))
+	var is_critical := condition in ["Dead", "Unconscious", "Dying"]
+	var is_hurt := is_critical or condition.begins_with("Hurt")
+	var active_fx = seat.get("active_fx", [])
+	if typeof(active_fx) != TYPE_ARRAY:
+		active_fx = []
+
+	var border_color := ctx.palette.warning if is_critical else (ctx.palette.accent if (is_me or connected) else ctx.palette.border)
+	var panel := PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	panel.add_theme_stylebox_override("panel", Widgets.flat_style(ctx.palette.surface_soft, border_color, 8))
+	parent.add_child(panel)
+
+	var margin := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, Widgets.PAD_PANEL)
+	panel.add_child(margin)
+
+	var box := VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", Widgets.GAP_TIGHT)
+	margin.add_child(box)
+
+	var top := HBoxContainer.new()
+	top.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_theme_constant_override("separation", Widgets.GAP_ROW)
+	box.add_child(top)
+
+	var portrait := PortraitView.add_to(
+		top,
+		String(seat.get("portrait", "")),
+		hero,
+		ctx.palette,
+		40
+	)
+	portrait.name = "TableRosterPortrait"
+
+	var names := VBoxContainer.new()
+	names.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	names.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	names.add_theme_constant_override("separation", 0)
+	top.add_child(names)
+
+	var name_lbl := Label.new()
+	name_lbl.text = "%s (You)" % hero if is_me else hero
+	name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	name_lbl.custom_minimum_size = Vector2(1, 0)
+	name_lbl.add_theme_color_override("font_color", ctx.palette.accent if is_me else ctx.palette.text)
+	name_lbl.add_theme_font_size_override("font_size", Widgets.FONT_SUBHEADING)
+	names.add_child(name_lbl)
+
+	var sub_parts: Array = []
+	if is_npc:
+		sub_parts.append("GM · Combatant")
+	else:
+		if not player_name.is_empty():
+			sub_parts.append(player_name)
+		var lvl := AlternityNum.as_int(seat.get("level", 0))
+		var sp := String(seat.get("species_name", "")).strip_edges()
+		var prof := String(seat.get("profession_name", "")).strip_edges()
+		var detail_bits: Array = []
+		if lvl > 0:
+			detail_bits.append("Lv %d" % lvl)
+		if not sp.is_empty():
+			detail_bits.append(sp)
+		if not prof.is_empty():
+			detail_bits.append(prof)
+		if not detail_bits.is_empty():
+			sub_parts.append(" ".join(detail_bits))
+	if not sub_parts.is_empty():
+		Widgets.muted_text(names, " · ".join(sub_parts), ctx.palette, Widgets.FONT_CAPTION)
+
+	var pills := HFlowContainer.new()
+	pills.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pills.add_theme_constant_override("h_separation", 6)
+	pills.add_theme_constant_override("v_separation", 4)
+	if not is_npc:
+		Widgets.pill(pills, "Online" if connected else "Offline", ctx.palette, ctx.palette.accent if connected else Color.TRANSPARENT)
+		if not condition.is_empty():
+			var cond_label := "Injured" if (condition == "Unhurt" and injured) else condition
+			var cond_tone := ctx.palette.warning if is_hurt else (ctx.palette.text if injured else ctx.palette.accent)
+			Widgets.pill(pills, cond_label, ctx.palette, cond_tone)
+	for fx_name in active_fx:
+		Widgets.pill(pills, String(fx_name), ctx.palette, ctx.palette.accent)
+	if pills.get_child_count() > 0:
+		box.add_child(pills)
+
+	if can_cast_fx:
+		var cast := _small_button("Cast on " + hero, _cast_on.bind(id))
+		cast.name = "CastOn_" + id
+		cast.disabled = not ctx.can_roll() or not ctx.table.is_connected_to_table()
+		box.add_child(cast)
+
+
+func _ally_fx_entries() -> Array:
 	var entries: Array = []
+	if ctx == null or ctx.rules == null or ctx.doc == null:
+		return entries
 	for power_name in ctx.rules.fx_specialty_skills_by_name:
 		var power: Dictionary = ctx.rules.fx.get_specialty_skill(String(power_name))
 		if String(power.get("name", "")) != String(power_name) or not FxEffects.can_target_ally(String(power_name)):
@@ -839,6 +1010,13 @@ func _cast_on(target_id: String) -> void:
 		if not bool(score.get("usable", false)):
 			continue
 		entries.append({"id": power_name, "name": power_name, "summary": power.get("description", "")})
+	return entries
+
+
+func _cast_on(target_id: String) -> void:
+	var entries := _ally_fx_entries()
+	if entries.is_empty():
+		return
 	var choice = await ctx.router.push(preload("res://scenes/ui/routes/catalog_route.tscn"), {
 		"palette": ctx.palette, "title": "Choose one power to cast", "entries": entries, "single_select": true,
 		"budget_fn": func(_ids: Array): return "Choose one power. Its casting screen lets you select recipients."})
@@ -863,6 +1041,15 @@ func _on_ap_applied(amount: int, reason: String) -> void:
 	refresh(true)
 
 
+func _on_perk_flaw_applied(kind: String, option_name: String, reason: String) -> void:
+	var kind_label := "perk" if kind == "perk" else "flaw"
+	if reason.is_empty():
+		_last_award = "The GM gave you the %s %s (GM-given). Added to your hero." % [kind_label, option_name]
+	else:
+		_last_award = "The GM gave you the %s %s -- %s (GM-given). Added to your hero." % [kind_label, option_name, reason]
+	refresh(true)
+
+
 ## The GM ended the scene and this hero's stun cleared.
 ##
 ## Worth saying out loud: a damage track emptying itself while somebody is
@@ -877,6 +1064,8 @@ func _on_trouble(message: String) -> void:
 		return
 	_status.text = message
 	_status.add_theme_color_override("font_color", ctx.palette.warning)
+	if _reconnect_btn != null and is_instance_valid(_reconnect_btn) and ctx != null and ctx.table != null:
+		_reconnect_btn.visible = not ctx.table.is_connected_to_table() and ctx.table.can_reconnect()
 
 
 func _send(table: TableSession) -> void:

@@ -44,6 +44,7 @@ func _run() -> void:
 	await _test_a_moved_table_is_not_joined_by_accident()
 	await _test_peer_ids_never_escape()
 	await _test_large_reconnect_replay_chunks_above_packet_limit()
+	await _test_mobile_timeout_disconnect_and_liveness_probe()
 
 	_teardown()
 	finish()
@@ -683,3 +684,67 @@ func _test_large_reconnect_replay_chunks_above_packet_limit() -> void:
 	_host.send_chat("after large replay")
 	var got_live := await _pump_until(func(): return live_chat.has("after large replay"))
 	check_true(got_live, "subsequent live messages still arrive after chunked replay")
+
+
+## Mobile app-switching resilience:
+##  1. PEER_TIMEOUT_MIN_MS itself (not only MAX) must exceed a quick app switch
+##     because ENet hits timeout_limit in ~1s on low-RTT LAN Wi-Fi.
+##  2. A server-initiated disconnect fires `peer_disconnected` while Godot still
+##     reports CONNECTION_CONNECTED; `needs_reconnect()` must already be true
+##     inside the `transport_error` callback so TableSession schedules reconnect.
+##  3. `probe_connection()` answers via MSG_PING/MSG_PONG on a live link and
+##     marks a silently-dead socket for reconnect when the host stops answering.
+func _test_mobile_timeout_disconnect_and_liveness_probe() -> void:
+	check_true(
+		Transport.PEER_TIMEOUT_MIN_MS >= 300_000,
+		"LAN minimum peer timeout covers multi-minute mobile app switches"
+	)
+
+	# Liveness probe succeeds on a healthy connection.
+	_client.probe_connection(1_000)
+	check_true(_client._probe_deadline_msec > 0, "probe_connection arms a liveness deadline")
+	var answered := await _pump_until(func(): return _client._probe_deadline_msec == 0)
+	check_true(answered, "live host answers MSG_PING with MSG_PONG and clears the probe")
+	check_true(_client.is_connected_to_table(), "healthy connection stays open after probe")
+
+	# Server-initiated disconnect must make needs_reconnect() true *inside* the
+	# transport_error signal (matching the race that stranded mobile clients).
+	var saw_needs_reconnect := [false]
+	var on_err := func(_msg: String):
+		saw_needs_reconnect[0] = _client.needs_reconnect()
+	_client.transport_error.connect(on_err)
+
+	var peer_id := AlternityNum.as_int(_host._player_to_peer.get(_client.local_player_id(), 0))
+	check_true(peer_id > 0, "host knows the client's current peer id")
+	_host._peer.disconnect_peer(peer_id)
+	var dropped := await _pump_until(func(): return not _client.is_connected_to_table())
+	check_true(dropped, "server-initiated disconnect reaches the client")
+	check_true(
+		saw_needs_reconnect[0],
+		"needs_reconnect() is already true inside transport_error on server disconnect"
+	)
+	_client.transport_error.disconnect(on_err)
+
+	# Reconnecting re-establishes the seat cleanly.
+	var reconnected := []
+	var on_reconn := func(_pid: String, is_rec: bool): reconnected.append(is_rec)
+	_client.player_connected.connect(on_reconn)
+	check_eq(_client.reconnect(), OK, "client reopens the socket after server disconnect")
+	var back := await _pump_until(func(): return not reconnected.is_empty())
+	check_true(back, "client reconnects to the host")
+	if back:
+		check_true(bool(reconnected[0]), "host recognises the returning seat")
+	_client.player_connected.disconnect(on_reconn)
+
+	# Silent dead socket (OS killed UDP socket / host frozen): probe expires and
+	# marks the transport for reconnect without waiting minutes for ENet.
+	var probe_errors := []
+	var on_probe_err := func(msg: String): probe_errors.append(msg)
+	_client.transport_error.connect(on_probe_err)
+	_client.probe_connection(200)
+	_client._probe_deadline_msec = Time.get_ticks_msec() - 1
+	_client.poll()
+	check_false(_client.is_connected_to_table(), "expired liveness probe closes the stale socket")
+	check_true(_client.needs_reconnect(), "and immediately marks the client for reconnect")
+	check_true(probe_errors.size() > 0, "and notifies listeners so TableSession schedules retry")
+	_client.transport_error.disconnect(on_probe_err)

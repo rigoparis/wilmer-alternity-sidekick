@@ -32,11 +32,34 @@ const FORMAT_VERSION := 2
 static func of_doc(doc: CharacterDoc) -> Dictionary:
 	if doc == null:
 		return {}
+	var raw := doc.raw()
 	var summary := doc.summary()
+	var damage: Dictionary = raw.get("damage", {})
+	var injured := (
+		AlternityNum.as_int(damage.get("stun", 0)) > 0
+		or AlternityNum.as_int(damage.get("wound", 0)) > 0
+		or AlternityNum.as_int(damage.get("mortal", 0)) > 0
+		or AlternityNum.as_int(damage.get("fatigue", 0)) > 0
+	)
+	var condition := "Unhurt"
+	var species_name := ""
+	var profession_name := ""
+	if doc._rules != null:
+		condition = String(doc._rules.combat.condition_of(raw))
+		var species: Dictionary = doc._rules.get_species_by_id(AlternityNum.as_int(raw.get("species_id", 0)))
+		var profession: Dictionary = doc._rules.get_profession_by_id(AlternityNum.as_int(raw.get("profession_id", 0)))
+		species_name = String(species.get("name", ""))
+		profession_name = String(profession.get("name", ""))
+	var active_fx: Array = active_fx_names(raw)
 	return {
 		"format_version": FORMAT_VERSION,
 		"hero_name": doc.get_hero_name(),
 		"level": AlternityNum.as_int(summary.get("achievement_level", 1), 1),
+		"species_name": species_name,
+		"profession_name": profession_name,
+		"condition": condition,
+		"injured": injured,
+		"active_fx": active_fx,
 		# The whole character. Everything the GM's roster shows is derived from
 		# this through the rules engine rather than shipped beside it, so the two
 		# devices cannot disagree about a number. Use to_dict() so transient
@@ -45,6 +68,33 @@ static func of_doc(doc: CharacterDoc) -> Dictionary:
 		"source_file": doc.source_file,
 		"taken_at": int(Time.get_unix_time_from_system()),
 	}
+
+
+## Visible active FX/buff names on a character (e.g. Fortitude).
+static func active_fx_names(character: Dictionary) -> Array:
+	var names: Array = []
+	var effects = character.get("active_fx_effects", {})
+	if typeof(effects) == TYPE_DICTIONARY:
+		for key in effects.keys():
+			var text := String(key).strip_edges()
+			if not text.is_empty() and not names.has(text):
+				names.append(text)
+	var temp_dur = character.get("temporary_durability", {})
+	if typeof(temp_dur) == TYPE_DICTIONARY and not temp_dur.is_empty():
+		var has_temp := (
+			AlternityNum.as_int(temp_dur.get("max_stun", 0)) > 0
+			or AlternityNum.as_int(temp_dur.get("max_wound", 0)) > 0
+			or AlternityNum.as_int(temp_dur.get("max_mortal", 0)) > 0
+			or AlternityNum.as_int(temp_dur.get("max_fatigue", 0)) > 0
+		)
+		if has_temp:
+			var src := String(temp_dur.get("source", "Temporary durability")).strip_edges()
+			if src.is_empty():
+				src = "Temporary durability"
+			if not names.has(src):
+				names.append(src)
+	names.sort()
+	return names
 
 
 ## Whether a received snapshot is worth showing.

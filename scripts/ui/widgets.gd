@@ -750,3 +750,84 @@ static func flat_icon_button(
 	btn.add_theme_color_override("icon_pressed_color", palette.text if border_accent else palette.accent)
 	btn.add_theme_color_override("icon_disabled_color", Color(palette.muted, 0.35))
 	return btn
+
+
+## A compact status pill (online/offline, condition, active FX).
+##
+## Placed inside an HFlowContainer so rows of pills wrap cleanly on narrow
+## phones without ever stretching a card past the viewport edge.
+static func pill(
+	parent: Container,
+	content: String,
+	palette: ThemePalette,
+	tone: Color = Color.TRANSPARENT
+) -> PanelContainer:
+	var has_tone := tone.a > 0.0
+	var border_col := tone if has_tone else palette.border
+	var bg_col := Color(tone, 0.14) if has_tone else palette.surface_soft
+
+	var panel := PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	panel.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var style := flat_style(bg_col, border_col, 10)
+	style.content_margin_left = 8
+	style.content_margin_right = 8
+	style.content_margin_top = 2
+	style.content_margin_bottom = 2
+	panel.add_theme_stylebox_override("panel", style)
+	parent.add_child(panel)
+
+	var label := Label.new()
+	label.text = content
+	label.add_theme_color_override("font_color", tone if has_tone else palette.muted)
+	label.add_theme_font_size_override("font_size", FONT_CAPTION)
+	panel.add_child(label)
+	return panel
+
+
+## Compact labelled progress bar for live track readouts (e.g. Stun 3/12).
+static func mini_bar(
+	parent: Container,
+	label_text: String,
+	current: int,
+	maximum: int,
+	palette: ThemePalette,
+	warn: bool = false,
+	extra_suffix: String = ""
+) -> VBoxContainer:
+	var box := VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", 2)
+	parent.add_child(box)
+
+	var header := HBoxContainer.new()
+	header.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_theme_constant_override("separation", GAP_TIGHT)
+	box.add_child(header)
+
+	var name_lbl := Label.new()
+	name_lbl.text = label_text
+	name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	name_lbl.custom_minimum_size = Vector2(1, 0)
+	name_lbl.add_theme_color_override("font_color", palette.muted)
+	name_lbl.add_theme_font_size_override("font_size", FONT_CAPTION)
+	header.add_child(name_lbl)
+
+	var value_lbl := Label.new()
+	value_lbl.text = "%d/%d%s" % [current, maximum, extra_suffix]
+	value_lbl.size_flags_horizontal = Control.SIZE_SHRINK_END
+	value_lbl.add_theme_color_override("font_color", palette.warning if warn else (palette.text if current > 0 else palette.muted))
+	value_lbl.add_theme_font_size_override("font_size", FONT_CAPTION)
+	header.add_child(value_lbl)
+
+	var bar := ProgressBar.new()
+	bar.show_percentage = false
+	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.custom_minimum_size = Vector2(0, 6)
+	bar.max_value = maxi(1, maximum)
+	bar.value = clampi(current, 0, maxi(1, maximum))
+	bar.add_theme_stylebox_override("background", flat_style(palette.surface_soft, palette.border, 3))
+	bar.add_theme_stylebox_override("fill", flat_style(palette.warning if warn else palette.accent, Color(0, 0, 0, 0), 3))
+	box.add_child(bar)
+	return box

@@ -50,6 +50,7 @@ func _run() -> void:
 	await _test_roll_reaches_the_gm_feed()
 	await _test_private_line()
 	await _test_ap_lands_on_the_committed_hero()
+	await _test_gm_grants_perk_and_flaw()
 	await _test_a_round_of_combat()
 	await _test_an_attack_lands()
 	await _test_simultaneous_phase_damage()
@@ -272,6 +273,30 @@ func _test_player_joins() -> void:
 	# one owner -- the GM's.
 	check_eq(_player_shell.campaigns.list().size(), 0, "a player device keeps no campaign of its own")
 
+	# The player's Table tab renders live party cards with portraits, (You),
+	# Online/condition pills, and hides CastOn_* when the hero has no ally FX.
+	var sheet = _player_sheet()
+	if sheet != null:
+		sheet._select_tab("table")
+		await process_frame
+		await process_frame
+		var table_tab = sheet._instances.get("table")
+		if check(table_tab != null, "Table tab instantiated for roster check"):
+			var portraits: Array = table_tab._roster_body.find_children("TableRosterPortrait", "", true, false)
+			check_eq(portraits.size(), 1, "player Table roster renders a portrait for each committed hero")
+			var roster_labels: Array = []
+			for lbl in table_tab._roster_body.find_children("", "Label", true, false):
+				roster_labels.append((lbl as Label).text)
+			var saw_you := false
+			for t in roster_labels:
+				if String(t).contains("(You)"):
+					saw_you = true
+			check_true(saw_you, "player Table roster marks the player's own hero with (You)")
+			check_true(roster_labels.has("Online"), "player Table roster shows Online presence pill")
+			check_true(roster_labels.has("Unhurt"), "player Table roster shows public condition pill")
+			var cast_btn := _find_named(table_tab._roster_body, "CastOn_" + _joined_player_id)
+			check_true(cast_btn == null, "Cast on button is hidden when the hero has no ally-targeting FX powers")
+
 
 # --- Play ------------------------------------------------------------------
 
@@ -405,6 +430,98 @@ func _test_ap_lands_on_the_committed_hero() -> void:
 	# character. Both counting the same points is correct.
 	check_eq(_gm_screen().session().get_seat_ap(_joined_player_id), 3, "the GM's ledger still records the award")
 	check_eq(_gm_shell.store.list().size(), 0, "and the GM device never gained a character file")
+
+
+func _test_gm_grants_perk_and_flaw() -> void:
+	var table = _table()
+	if not check(table != null and table.doc != null, "a hero is committed before GM trait grant"):
+		return
+
+	var rules = _player_shell.rules
+	var sp_before: int = AlternityNum.as_int(table.doc.summary().get("skill_points_remaining", 0))
+	var perks_before: int = rules.non_gm_perk_count(table.doc.raw())
+	var flaws_before: int = rules.non_gm_flaw_count(table.doc.raw())
+
+	var applied := []
+	table.perk_flaw_applied.connect(func(kind: String, opt_name: String, reason: String):
+		applied.append([kind, opt_name, reason]))
+
+	# Grant a perk and a graded flaw from the GM side, the exact path GmScreen uses.
+	var perk_evt: Dictionary = _gm_screen().session().grant_perk_or_flaw(
+		_joined_player_id, "perk", "reflexes", "Reflexes", 4, "Survived the ambush"
+	)
+	var flaw_evt: Dictionary = _gm_screen().session().grant_perk_or_flaw(
+		_joined_player_id, "flaw", "powerful_enemy", "Powerful Enemy (Moderate)", 4
+	)
+	_gm_shell.campaigns.save(_gm_screen().session())
+	_gm_screen().host_session().broadcast_events([perk_evt, flaw_evt])
+
+	var arrived := await _wait_for(func(): return applied.size() >= 2)
+	check_true(arrived, "GM-given perk and flaw reach the player device")
+	if not arrived:
+		return
+
+	check_eq(String(applied[0][0]), "perk", "first grant is a perk")
+	check_eq(String(applied[0][1]), "Reflexes", "with its display name")
+	check_eq(String(applied[1][0]), "flaw", "second grant is a flaw")
+	check_eq(String(applied[1][1]), "Powerful Enemy (Moderate)", "carrying the graded label")
+
+	check_true(rules.is_perk_selected(table.doc.raw(), "reflexes"), "the perk lands on the committed hero")
+	check_true(rules.is_flaw_selected(table.doc.raw(), "powerful_enemy"), "the flaw lands on the committed hero")
+	check_eq(rules.flaw_bonus_selected(table.doc.raw(), "powerful_enemy"), 4, "at the exact severity chosen by the GM")
+
+	var perk_entry := {}
+	for p in rules.selected_perks(table.doc.raw()):
+		if String(p.get("id", "")) == "reflexes":
+			perk_entry = p
+	var flaw_entry := {}
+	for f in rules.selected_flaws(table.doc.raw()):
+		if String(f.get("id", "")) == "powerful_enemy":
+			flaw_entry = f
+	check_true(bool(perk_entry.get("gm_given", false)), "the perk is flagged gm_given")
+	check_true(bool(flaw_entry.get("gm_given", false)), "the flaw is flagged gm_given")
+	check_eq(rules.non_gm_perk_count(table.doc.raw()), perks_before, "GM-given perk does not count against the 3-perk limit")
+	check_eq(rules.non_gm_flaw_count(table.doc.raw()), flaws_before, "GM-given flaw does not count against the 3-flaw limit")
+	check_eq(
+		AlternityNum.as_int(table.doc.summary().get("skill_points_remaining", 0)), sp_before,
+		"GM-given perk and flaw neither spend nor grant skill points"
+	)
+
+	# Saved to disk on the player device.
+	var reloaded = _player_shell.store.load_doc(table.doc.source_file)
+	check(reloaded != null, "the hero was saved after receiving GM traits")
+	if reloaded != null:
+		check_true(rules.is_perk_selected(reloaded.raw(), "reflexes"), "GM-given perk persists on disk")
+		check_true(rules.is_flaw_selected(reloaded.raw(), "powerful_enemy"), "GM-given flaw persists on disk")
+
+	# GM's committed snapshot follows so the GM sees the new traits on the sheet.
+	var synced := await _wait_for(func():
+		var held = CharacterSnapshot.character_of(_gm_screen().session().committed_character(_joined_player_id))
+		return rules.is_perk_selected(held, "reflexes") and rules.is_flaw_selected(held, "powerful_enemy"))
+	check_true(synced, "the GM's copy of the character updates with the new perk and flaw")
+
+	# Visible in the player's feed and sheet notification banner.
+	var feed_lines: Array = []
+	for event in table.recent():
+		feed_lines.append(table.describe(event))
+	var saw_perk_line := false
+	var saw_flaw_line := false
+	for line in feed_lines:
+		if String(line).contains("Reflexes"):
+			saw_perk_line = true
+		if String(line).contains("Powerful Enemy"):
+			saw_flaw_line = true
+	check_true(saw_perk_line, "player feed logs the GM-given perk")
+	check_true(saw_flaw_line, "player feed logs the GM-given flaw")
+
+	var sheet = _player_sheet()
+	if sheet != null:
+		check_true(sheet._buttons.has("perks_flaws"), "sheet has a Perks/Flaws tab")
+		var pf_btn: Button = sheet._buttons["perks_flaws"]
+		check_true(pf_btn.text.contains("(!)"), "Perks/Flaws tab shows an unread badge for GM-given traits")
+		sheet._select_tab("perks_flaws")
+		await process_frame
+		check_eq(pf_btn.text, "Perks/Flaws", "opening Perks/Flaws clears the badge")
 
 
 # --- Combat ----------------------------------------------------------------
@@ -963,6 +1080,67 @@ func _test_automatic_reconnect() -> void:
 	check_true(table.transport == transport, "reconnect keeps the existing session wiring")
 	check_eq(_gm_screen().session().seats.size(), seats_before, "automatic reconnect does not add a seat")
 
+	# Model a server-initiated disconnect (e.g. ENet timeout while app-switched)
+	# and returning to the foreground via NOTIFICATION_APPLICATION_RESUMED.
+	var host_transport = _gm_screen().transport()
+	var peer_id := AlternityNum.as_int(host_transport._player_to_peer.get(_joined_player_id, 0))
+	check_true(peer_id > 0, "host tracks the player's ENet peer before disconnect")
+	host_transport._peer.disconnect_peer(peer_id)
+	var dropped := await _wait_for(func(): return not table.is_connected_to_table())
+	check_true(dropped, "server-side disconnect drops the client connection")
+	check_true(
+		table._reconnect_due_msec > 0 or transport.needs_reconnect(),
+		"server-side disconnect immediately schedules automatic reconnect"
+	)
+
+	# Grant a flaw while the player is offline so reconnect replay must deliver it.
+	var offline_flaw: Dictionary = _gm_screen().session().grant_perk_or_flaw(
+		_joined_player_id, "flaw", "bad_luck", "Bad Luck", 6
+	)
+	_gm_shell.campaigns.save(_gm_screen().session())
+
+	# Simulate returning to the app on Android: reconnects immediately without
+	# waiting out exponential backoff, replays the missed GM flaw, and clears
+	# the stale "Lost the connection" banner.
+	_player_shell._notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	var reconnected_after_resume := await _wait_for(func(): return table.is_connected_to_table())
+	check_true(reconnected_after_resume, "app resume reconnects immediately after server disconnect")
+	var replayed_flaw := await _wait_for(func():
+		return _player_shell.rules.is_flaw_selected(table.doc.raw(), "bad_luck"))
+	check_true(replayed_flaw, "GM-given flaw granted while offline lands via reconnect replay")
+	check_eq(
+		AlternityNum.as_int(offline_flaw.get("seq", 0)) > 0, true,
+		"offline flaw grant was logged with a sequence number"
+	)
+	var sheet = _player_sheet()
+	if sheet != null:
+		var has_stale_disconnect := false
+		for notif in sheet._notifications:
+			if bool(notif.get("clear_on_reconnect", false)):
+				has_stale_disconnect = true
+		check_false(has_stale_disconnect, "reconnecting clears stale disconnect warning banners")
+
+		# Verify the manual Reconnect button on the Table tab appears when
+		# disconnected and reconnects on press.
+		sheet._select_tab("table")
+		await process_frame
+		await process_frame
+		var reconn_btn := _find_named(sheet, "ReconnectTableButton") as Button
+		if check(reconn_btn != null, "Table tab builds a Reconnect button"):
+			check_false(reconn_btn.visible, "Reconnect button is hidden while connected")
+			transport._peer.close()
+			var went_offline := await _wait_for(func(): return not table.is_connected_to_table())
+			check_true(went_offline, "socket drop transitions table offline")
+			await process_frame
+			check_true(reconn_btn.visible, "Reconnect button appears alongside the disconnected status message")
+			# Push scheduled auto-reconnect out so the button press itself drives recovery.
+			table._reconnect_due_msec = Time.get_ticks_msec() + 60_000
+			reconn_btn.pressed.emit()
+			var manual_back := await _wait_for(func(): return table.is_connected_to_table())
+			check_true(manual_back, "pressing Reconnect restores the table connection immediately")
+			await process_frame
+			check_false(reconn_btn.visible, "Reconnect button hides again once connected")
+
 
 func _test_back_from_table_confirms() -> void:
 	var before = _table()
@@ -1017,10 +1195,29 @@ func _test_reconnect_loses_nothing() -> void:
 	if not check(join != null, "and can join again"):
 		return
 
+	# Recent tables history should persist the previously joined campaign + IP
+	# and display it on TableJoinScreen for one-tap rejoin.
+	var recent_tables: Array = _player_shell.identity.recent_tables()
+	check_eq(recent_tables.size(), 1, "joined table IP is saved in recent tables history")
+	if recent_tables.size() == 1:
+		check_eq(String(recent_tables[0].get("address", "")), "127.0.0.1", "saved history records the GM's IP")
+		check_eq(String(recent_tables[0].get("campaign_id", "")), campaign_id, "and ties it to the campaign")
+	check_true(join._recent_host.visible, "TableJoinScreen shows the Recent tables section")
+	check_eq(join._recent_list.get_child_count(), 1, "with one row per saved table")
+
+	# Forgetting from recent history removes the IP entry without losing seat identity.
+	var saved_pid_before: String = _player_shell.identity.player_id_for(campaign_id)
+	join._forget_recent(campaign_id)
+	check_false(join._recent_host.visible, "forgetting the last recent table hides the section")
+	check_eq(_player_shell.identity.player_id_for(campaign_id), saved_pid_before, "forgetting IP history preserves saved player_id")
+	_player_shell.identity.remember_table_endpoint(campaign_id, "127.0.0.1", Transport.DEFAULT_PORT, "The Verge")
+	join._render_recent()
+	check_true(join._recent_host.visible, "restored endpoint appears in Recent tables again")
+
 	# The same device, a brand new peer id. Only the stored player_id survived,
-	# and it is what the host matches on.
+	# and it is what the host matches on. Rejoin via the recent-table helper!
 	_commit_hero()
-	join._join("127.0.0.1", Transport.DEFAULT_PORT, "", "")
+	join._join_recent("127.0.0.1", Transport.DEFAULT_PORT)
 	var back := await _wait_for(func(): return _table() != null and _table().doc != null)
 	check_true(back, "the player rejoins")
 	if not back:

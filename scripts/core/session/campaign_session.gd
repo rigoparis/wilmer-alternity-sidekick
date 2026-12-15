@@ -51,6 +51,13 @@ const EVENT_ATTACK := "attack"
 ## A beneficial skill, healing, or buff (e.g. Fortitude) was cast on a seat.
 const EVENT_BUFF := "buff"
 
+## The GM granted a GM-given perk or flaw to a player seat.
+##
+## Follows the same ownership rule as AP awards: the campaign records the grant
+## as an event, and the player's device applies it to their committed hero as
+## `gm_given = true` (0 SP cost/bonus, exempt from the 3-perk / 3-flaw limit).
+const EVENT_PERK_FLAW_GRANT := "perk_flaw_grant"
+
 ## AP Award reasons based on core Alternity GM guidelines
 const AP_REASON_COMPLETION := "Adventure Completion"
 const AP_REASON_ROLEPLAYING := "Roleplaying Bonus"
@@ -247,19 +254,50 @@ func remove_seat(player_id: String) -> bool:
 
 
 ## The public view of seats for table members to see who is present.
-func public_seats() -> Array:
+##
+## Carries only in-fiction public status (hero name, portrait, online presence,
+## general condition, active FX names, species/profession/level). Never exposes
+## raw character sheets or hidden NPC stats.
+func public_seats(connected_ids: Array = []) -> Array:
 	var list: Array = []
 	for s in seats:
+		var pid := String(s.get("player_id", ""))
+		var is_gm := bool(s.get("is_gm", false))
 		var snapshot = s.get("character_snapshot", {})
-		var char_data: Dictionary = CharacterSnapshot.character_of(snapshot) if typeof(snapshot) == TYPE_DICTIONARY else {}
+		var snap_dict: Dictionary = snapshot if typeof(snapshot) == TYPE_DICTIONARY else {}
+		var char_data: Dictionary = CharacterSnapshot.character_of(snap_dict)
+		var active_fx = snap_dict.get("active_fx", [])
+		if typeof(active_fx) != TYPE_ARRAY or (active_fx as Array).is_empty():
+			active_fx = CharacterSnapshot.active_fx_names(char_data) if not char_data.is_empty() else []
+		var cond := String(snap_dict.get("condition", ""))
+		var injured := bool(snap_dict.get("injured", false))
+		if cond.is_empty() and not char_data.is_empty():
+			var dmg: Dictionary = char_data.get("damage", {})
+			var mortal := AlternityNum.as_int(dmg.get("mortal", 0))
+			injured = (
+				AlternityNum.as_int(dmg.get("stun", 0)) > 0
+				or AlternityNum.as_int(dmg.get("wound", 0)) > 0
+				or mortal > 0
+				or AlternityNum.as_int(dmg.get("fatigue", 0)) > 0
+			)
+			cond = "Dying" if mortal > 0 else "Unhurt"
 		list.append({
-			"player_id": String(s.get("player_id", "")),
+			"player_id": pid,
 			"player_name": String(s.get("player_name", "Player")),
 			"character_name": String(char_data.get("hero_name", "")),
 			"portrait": String(char_data.get("portrait", "")),
-			"is_gm": bool(s.get("is_gm", false)),
+			"is_gm": is_gm,
+			"is_npc": false,
+			"connected": is_gm or connected_ids.has(pid),
+			"level": AlternityNum.as_int(snap_dict.get("level", 0)),
+			"species_name": String(snap_dict.get("species_name", "")),
+			"profession_name": String(snap_dict.get("profession_name", "")),
+			"condition": cond,
+			"injured": injured,
+			"active_fx": (active_fx as Array).duplicate(true),
 		})
-	# NPCs are public only once the GM has placed them in the encounter.
+	# NPCs are public only once the GM has placed them in the encounter, and
+	# never expose sheet numbers or hidden statistics.
 	var combatants = active_round.get("combatants", [])
 	if typeof(combatants) == TYPE_ARRAY:
 		for combatant in combatants:
@@ -267,7 +305,17 @@ func public_seats() -> Array:
 				continue
 			var id := String(combatant.get("id", ""))
 			if npcs.has(id):
-				list.append({"player_id": id, "player_name": "GM", "character_name": String(npcs[id].get("hero_name", "NPC")), "is_gm": false})
+				var npc_char: Dictionary = npcs[id]
+				list.append({
+					"player_id": id,
+					"player_name": "GM",
+					"character_name": String(npc_char.get("hero_name", "NPC")),
+					"portrait": String(npc_char.get("portrait", "")),
+					"is_gm": false,
+					"is_npc": true,
+					"connected": true,
+					"active_fx": CharacterSnapshot.active_fx_names(npc_char),
+				})
 	return list
 
 
@@ -843,6 +891,29 @@ func set_seat_ap(player_id: String, total_ap: int, reason: String = "GM Adjustme
 		"previous_ap": prev_ap,
 		"new_ap": safe_ap,
 		"reason": reason,
+	})
+
+
+## Grant a GM-given perk or flaw to a player seat.
+## Works whether the player is currently connected or disconnected (replayed on reconnect).
+func grant_perk_or_flaw(
+	player_id: String,
+	kind: String,
+	option_id: String,
+	option_name: String,
+	value: int,
+	reason: String = ""
+) -> Dictionary:
+	var safe_kind := "perk" if kind == "perk" else "flaw"
+	var display := option_name.strip_edges()
+	if display.is_empty():
+		display = option_id
+	return append_event(EVENT_PERK_FLAW_GRANT, player_id, {
+		"kind": safe_kind,
+		"option_id": option_id,
+		"option_name": display,
+		"value": maxi(0, value),
+		"reason": reason.strip_edges(),
 	})
 
 

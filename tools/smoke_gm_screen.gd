@@ -43,6 +43,7 @@ func _run() -> void:
 	await _test_award_ap()
 	await _test_table_award()
 	await _test_set_ap()
+	await _test_grant_perk_and_flaw()
 	await _test_feed()
 	await _test_manual_attack_steps()
 	await _test_attack_targets()
@@ -300,6 +301,54 @@ func _test_players_commit_their_own_character() -> void:
 	await gm._on_open_sheet_pressed(alice)
 	check(top_seen[0] != null, "opening the sheet presented the character view route")
 
+	# Live condition, damage readouts, and quick GM actions (Whisper + targeted Call check).
+	doc.apply([CharacterDoc.DAMAGE, CharacterDoc.FX], func(c):
+		c["damage"]["mortal"] = 1
+		c["active_fx_effects"] = {"Fortitude": {"caster_name": "Vance", "degree": "Good", "rank": 2}})
+	gm.session().commit_character(alice, CharacterSnapshot.of_doc(doc))
+	gm.refresh()
+	await process_frame
+
+	var roster_texts: Array = []
+	for lbl in gm._roster_list.find_children("", "Label", true, false):
+		roster_texts.append((lbl as Label).text)
+	check_true(roster_texts.has("Dying"), "GM roster card surfaces live Dying condition pill")
+	check_true(roster_texts.has("Fortitude"), "GM roster card surfaces active FX pill")
+	check_true(roster_texts.has("Offline"), "GM roster card shows Offline status pill when not connected")
+	check_true(roster_texts.has("Mortal"), "GM roster card renders live durability track labels")
+
+	# Whisper quick action targets Alice in the chat picker.
+	gm._on_whisper_pressed(alice)
+	check_eq(
+		String(gm._chat_target.get_item_metadata(gm._chat_target.get_selected())), alice,
+		"Whisper button selects that player in the private chat target picker"
+	)
+
+	# Targeted Call check pre-selects Alice in CheckStepRoute.
+	var default_recipient_seen := [""]
+	var check_responder := func() -> void:
+		await process_frame
+		var pick_route = _shell.router._host.top_route()
+		if pick_route != null:
+			pick_route.close(_shell.rules.get_skill_by_id(1))
+		await process_frame
+		await process_frame
+		var step_route = _shell.router._host.top_route()
+		if step_route != null and step_route.get("_recipient") != null:
+			default_recipient_seen[0] = String(step_route._recipient.get_selected_metadata())
+			step_route.close(null)
+	check_responder.call_deferred()
+	await gm._on_call_check_for_player_pressed(alice)
+	check_eq(default_recipient_seen[0], alice, "Call check on a player card pre-selects that player")
+
+	# Reset Vance's damage so later tests start clean.
+	doc.apply([CharacterDoc.DAMAGE, CharacterDoc.FX], func(c):
+		c["damage"]["mortal"] = 0
+		c["active_fx_effects"] = {})
+	gm.session().commit_character(alice, CharacterSnapshot.of_doc(doc))
+	gm.refresh()
+	await process_frame
+
 
 # --- Achievement points ----------------------------------------------------
 
@@ -377,6 +426,64 @@ func _test_set_ap() -> void:
 	_answer({"amount": 0, "reason": "GM Adjustment", "mode": "set"})
 	await gm._on_set_ap_pressed(bob)
 	check_eq(gm.session().get_seat_ap(bob), 0, "a seat can be corrected back to zero")
+
+
+func _test_grant_perk_and_flaw() -> void:
+	var gm = _gm_screen()
+	if not check(gm != null, "the GM screen is showing"):
+		return
+	var alice := _seat_id(gm, "Alice")
+
+	# Cancelling the catalog grants nothing.
+	_answer(null)
+	await gm._on_grant_perk_flaw_pressed(alice, "perk")
+	check_eq(_count_events(gm, Session.EVENT_PERK_FLAW_GRANT), 0, "cancelling Give Perk logs nothing")
+
+	# Granting a perk through the real catalog route records the event and persists it.
+	_answer(["reflexes|4"])
+	await gm._on_grant_perk_flaw_pressed(alice, "perk")
+	await process_frame
+	check_eq(_count_events(gm, Session.EVENT_PERK_FLAW_GRANT), 1, "Give Perk logs a perk_flaw_grant event")
+	var perk_evt := _last_event(gm, Session.EVENT_PERK_FLAW_GRANT)
+	check_eq(String(perk_evt.get("player_id", "")), alice, "addressed to Alice's seat")
+	check_eq(String(perk_evt.get("payload", {}).get("kind", "")), "perk", "recorded as a perk")
+	check_eq(String(perk_evt.get("payload", {}).get("option_id", "")), "reflexes", "with the perk id")
+	check_eq(AlternityNum.as_int(perk_evt.get("payload", {}).get("value", 0)), 4, "and its tier value")
+
+	# Granting a graded flaw deduplicates multiple tiers of the same flaw (last wins).
+	_answer(["powerful_enemy|2", "powerful_enemy|6"])
+	await gm._on_grant_perk_flaw_pressed(alice, "flaw")
+	await process_frame
+	check_eq(_count_events(gm, Session.EVENT_PERK_FLAW_GRANT), 2, "duplicate tiers of one flaw collapse into one grant")
+	var flaw_evt := _last_event(gm, Session.EVENT_PERK_FLAW_GRANT)
+	check_eq(String(flaw_evt.get("payload", {}).get("kind", "")), "flaw", "recorded as a flaw")
+	check_eq(String(flaw_evt.get("payload", {}).get("option_id", "")), "powerful_enemy", "with the flaw id")
+	check_eq(AlternityNum.as_int(flaw_evt.get("payload", {}).get("value", 0)), 6, "keeping the final selected severity")
+	check_true(String(flaw_evt.get("payload", {}).get("option_name", "")).contains("Severe"), "carrying the severity label")
+
+	# Verify setting gating (Dark*Matter traits are excluded unless Dark*Matter is enabled).
+	var dm_entries: Array = []
+	var inspect_catalog := func() -> void:
+		await process_frame
+		var route = _shell.router._host.top_route()
+		if route != null:
+			dm_entries = route._entries.duplicate(true)
+			route.close(null)
+	inspect_catalog.call_deferred()
+	await gm._on_grant_perk_flaw_pressed(alice, "flaw")
+	var has_criminal_record := false
+	for e in dm_entries:
+		if String(e.get("id", "")).begins_with("criminal_record|"):
+			has_criminal_record = true
+	check_false(has_criminal_record, "Dark*Matter flaws are gated off when Dark*Matter is not active")
+
+	# Persisted on disk.
+	var stored = _shell.campaigns.load_session(gm.session().campaign_id)
+	var stored_grants := 0
+	for ev in stored.events:
+		if String(ev.get("kind", "")) == Session.EVENT_PERK_FLAW_GRANT:
+			stored_grants += 1
+	check_eq(stored_grants, 2, "GM perk/flaw grants are persisted in the campaign log")
 
 
 func _count_events(gm, kind: String) -> int:

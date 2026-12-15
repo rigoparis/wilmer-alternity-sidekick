@@ -331,6 +331,16 @@ func _test_trouble_notification() -> void:
 	await process_frame
 	check_false(_sheet._banner_container.visible, "banner dismissed")
 
+	# A disconnect trouble message offers a Reconnect action when transport can reconnect.
+	_transport._remote_address = "127.0.0.1"
+	_table.trouble.emit("Lost the connection to the GM. Reconnecting...")
+	await process_frame
+	check_true(_sheet._banner_container.visible, "banner shows for disconnect trouble")
+	check_eq(_sheet._banner_roll_btn.text, "Reconnect", "disconnect banner offers a Reconnect button")
+	_sheet._on_banner_dismiss_pressed()
+	await process_frame
+	_transport._remote_address = ""
+
 
 func _test_tab_switch_auto_clears_notification() -> void:
 	_sheet.restore_tab("basics")

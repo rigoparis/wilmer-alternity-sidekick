@@ -124,7 +124,86 @@ func remember_active_table(
 		"campaign_name": campaign_name if not campaign_name.is_empty() else String(previous.get("campaign_name", "")),
 		"character_file": character_file if not character_file.is_empty() else String(previous.get("character_file", "")),
 	}
+	var resolved_cid := String(_active_table.get("campaign_id", ""))
+	if not resolved_cid.is_empty():
+		_record_table_endpoint(
+			resolved_cid,
+			String(_active_table["address"]),
+			port,
+			String(_active_table.get("campaign_name", ""))
+		)
 	_save()
+
+
+## Record the last IP/port used to reach a campaign so the join screen can
+## offer one-tap reconnection without retyping the GM's address.
+func remember_table_endpoint(
+	campaign_id: String,
+	address: String,
+	port: int = EnetTransport.DEFAULT_PORT,
+	campaign_name: String = ""
+) -> void:
+	if campaign_id.is_empty() or address.strip_edges().is_empty():
+		return
+	_record_table_endpoint(campaign_id, address.strip_edges(), port, campaign_name)
+	_save()
+
+
+func _record_table_endpoint(campaign_id: String, address: String, port: int, campaign_name: String) -> void:
+	var existing = _campaigns.get(campaign_id, null)
+	var record: Dictionary = existing.duplicate(true) if typeof(existing) == TYPE_DICTIONARY else {
+		"player_id": "",
+		"last_seq": 0,
+		"campaign_name": "",
+		"joined_at": int(Time.get_unix_time_from_system()),
+	}
+	record["last_address"] = address
+	record["last_port"] = port if port > 0 else EnetTransport.DEFAULT_PORT
+	record["last_joined_at"] = int(Time.get_unix_time_from_system())
+	if not campaign_name.is_empty():
+		record["campaign_name"] = campaign_name
+	_campaigns[campaign_id] = record
+
+
+## Previously joined tables that have a saved IP/port, most recently joined first.
+func recent_tables() -> Array:
+	var out: Array = []
+	for campaign_id in _campaigns:
+		var entry = _campaigns[campaign_id]
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var addr := String(entry.get("last_address", "")).strip_edges()
+		if addr.is_empty():
+			continue
+		out.append({
+			"campaign_id": String(campaign_id),
+			"campaign_name": String(entry.get("campaign_name", "")),
+			"address": addr,
+			"port": AlternityNum.as_int(entry.get("last_port", EnetTransport.DEFAULT_PORT), EnetTransport.DEFAULT_PORT),
+			"last_joined_at": AlternityNum.as_int(entry.get("last_joined_at", entry.get("joined_at", 0))),
+		})
+	out.sort_custom(func(a, b):
+		var at := AlternityNum.as_int(a.get("last_joined_at", 0))
+		var bt := AlternityNum.as_int(b.get("last_joined_at", 0))
+		if at == bt:
+			return String(a.get("campaign_name", "")) < String(b.get("campaign_name", ""))
+		return at > bt)
+	return out
+
+
+## Remove a campaign's saved IP from the Recent tables list without discarding
+## the player_id or last_seq needed to keep their seat if they rejoin later.
+func forget_recent_table(campaign_id: String) -> bool:
+	var entry = _campaigns.get(campaign_id, null)
+	if typeof(entry) != TYPE_DICTIONARY:
+		return false
+	if not entry.has("last_address") and not entry.has("last_port"):
+		return false
+	entry.erase("last_address")
+	entry.erase("last_port")
+	_campaigns[campaign_id] = entry
+	_save()
+	return true
 
 
 func remember_active_character(character_file: String) -> void:
@@ -302,7 +381,7 @@ func remember(campaign_id: String, player_id: String, last_seq: int = 0, campaig
 		# yet; the welcome will carry it. Nothing to store in the meantime.
 		return
 	var known := for_campaign(campaign_id)
-	_campaigns[campaign_id] = {
+	var updated := {
 		"player_id": player_id,
 		# Never lower the mark: a welcome carries no sequence, and overwriting a
 		# high-water mark with zero would ask the host to replay the campaign.
@@ -310,6 +389,13 @@ func remember(campaign_id: String, player_id: String, last_seq: int = 0, campaig
 		"campaign_name": campaign_name if not campaign_name.is_empty() else String(known.get("campaign_name", "")),
 		"joined_at": AlternityNum.as_int(known.get("joined_at", 0)) if known.has("joined_at") else int(Time.get_unix_time_from_system()),
 	}
+	if known.has("last_address"):
+		updated["last_address"] = String(known.get("last_address", ""))
+	if known.has("last_port"):
+		updated["last_port"] = AlternityNum.as_int(known.get("last_port", EnetTransport.DEFAULT_PORT), EnetTransport.DEFAULT_PORT)
+	if known.has("last_joined_at"):
+		updated["last_joined_at"] = AlternityNum.as_int(known.get("last_joined_at", 0))
+	_campaigns[campaign_id] = updated
 	_save()
 
 

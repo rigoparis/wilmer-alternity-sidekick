@@ -61,6 +61,7 @@ var _palette: ThemePalette
 
 var _is_wide: bool = false
 var _touch_pass_enabled: bool = false
+var _backgrounded_at_msec: int = 0
 
 ## Where characters are read and written. Empty means the real user:// location.
 ##
@@ -527,6 +528,34 @@ func _notification(what: int) -> void:
 			_handle_back()
 		NOTIFICATION_RESIZED:
 			_handle_resize()
+		NOTIFICATION_APPLICATION_PAUSED:
+			_handle_app_paused()
+		NOTIFICATION_APPLICATION_RESUMED:
+			_handle_app_resumed(true)
+		NOTIFICATION_APPLICATION_FOCUS_OUT:
+			if _backgrounded_at_msec == 0:
+				_backgrounded_at_msec = Time.get_ticks_msec()
+		NOTIFICATION_APPLICATION_FOCUS_IN:
+			_handle_app_resumed(false)
+
+
+func _handle_app_paused() -> void:
+	_backgrounded_at_msec = Time.get_ticks_msec()
+	# Android may reclaim a backgrounded process without notice; flush any
+	# unsaved character edits while we still have a chance.
+	if store != null and _sheet != null and is_instance_valid(_sheet):
+		var doc: CharacterDoc = _sheet.document()
+		if doc != null and doc.is_dirty():
+			store.save(doc)
+
+
+func _handle_app_resumed(force: bool) -> void:
+	var away_ms := Time.get_ticks_msec() - _backgrounded_at_msec if _backgrounded_at_msec > 0 else 0
+	_backgrounded_at_msec = 0
+	if table == null:
+		return
+	if force or away_ms >= 1_000:
+		table.on_app_resumed()
 
 
 ## Back unwinds the deepest thing first.

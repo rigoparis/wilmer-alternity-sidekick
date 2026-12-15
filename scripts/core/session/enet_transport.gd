@@ -36,13 +36,24 @@ const DEFAULT_PORT := 47811
 
 const MAX_CLIENTS := 16
 
-## ENet normally drops a peer after at most 30 seconds without acknowledging
-## reliable traffic. Mobile apps stop polling while Android suspends them, so a
-## quick switch to messages could look like a dead device. Keep the adaptive
-## timeout behaviour, but give a suspended table member a three-minute ceiling.
+## ENet disconnects on LAN as soon as `PEER_TIMEOUT_MIN_MS` elapses once a
+## reliable packet (including ENet's own periodic ping) reaches
+## `PEER_TIMEOUT_LIMIT` retries -- which takes under two seconds on low-RTT Wi-Fi.
+## Mobile apps stop polling while Android suspends them, so `PEER_TIMEOUT_MIN_MS`
+## itself must cover typical app switches (messages, PDFs, calls) rather than
+## relying on `PEER_TIMEOUT_MAX_MS`. Five minutes keeps ordinary switches alive
+## without dropping the peer; `probe_connection()` detects genuinely dead sockets
+## within seconds as soon as the app returns to the foreground.
 const PEER_TIMEOUT_LIMIT := 32
-const PEER_TIMEOUT_MIN_MS := 15_000
-const PEER_TIMEOUT_MAX_MS := 180_000
+const PEER_TIMEOUT_MIN_MS := 300_000
+const PEER_TIMEOUT_MAX_MS := 600_000
+const PEER_PING_INTERVAL_MS := 2_000
+
+## Application-level liveness check used on app resume and during idle foreground
+## play so a silently dropped mobile socket is replaced quickly despite the long
+## ENet timeout window above.
+const LIVENESS_TIMEOUT_MS := 3_000
+const FOREGROUND_PROBE_INTERVAL_MS := 15_000
 
 # Message kinds. The client speaks the first three; the host speaks the rest.
 const MSG_HELLO := "hello"
@@ -99,6 +110,8 @@ const MSG_WELCOME := "welcome"
 const MSG_DENIED := "denied"
 const MSG_EVENT := "event"
 const MSG_REPLAY := "replay"
+const MSG_PING := "ping"
+const MSG_PONG := "pong"
 
 ## Address a private line to the GM without knowing which seat that is.
 ##
@@ -151,6 +164,12 @@ var _expected_campaign_id: String = ""
 var _remote_address: String = ""
 var _remote_port: int = DEFAULT_PORT
 var _disconnect_reported: bool = false
+var _socket_lost: bool = false
+var _reconnect_blocked: bool = false
+var _host_supports_ping: bool = false
+var _last_host_rx_msec: int = 0
+var _probe_deadline_msec: int = 0
+var _probe_nonce: int = 0
 
 
 func _init() -> void:
@@ -241,17 +260,56 @@ func remote_port() -> int:
 
 ## A refusal can arrive over a healthy socket (for example, when app versions
 ## differ). Only retry when the socket itself is gone or could not be opened.
+##
+## `_socket_lost` is checked alongside `get_connection_status()` because Godot's
+## ENetMultiplayerPeer emits `peer_disconnected` while its status is still
+## CONNECTION_CONNECTED; checking status alone inside the signal handler misses
+## server-initiated drops and timeouts and leaves the client stranded forever.
 func needs_reconnect() -> bool:
-	return can_reconnect() and (
-		_peer == null
+	if _reconnect_blocked or not can_reconnect():
+		return false
+	return (
+		_socket_lost
+		or _peer == null
 		or _peer.get_connection_status() == MultiplayerPeer.CONNECTION_DISCONNECTED
 	)
 
 
+## True while an ENet client handshake is in flight (not yet connected or failed).
+func is_connecting() -> bool:
+	return (
+		_role == Role.PLAYER
+		and _peer != null
+		and not _socket_lost
+		and _peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTING
+	)
+
+
+## Send a lightweight ping to verify a still-open connection actually survived
+## mobile suspension. If the host does not answer within `timeout_ms`, poll()
+## closes the stale socket and raises the normal disconnect path so TableSession
+## reconnects immediately instead of waiting minutes for ENet to notice.
+func probe_connection(timeout_ms: int = LIVENESS_TIMEOUT_MS) -> void:
+	if _role != Role.PLAYER or not is_connected_to_table() or not _host_supports_ping:
+		return
+	var now := Time.get_ticks_msec()
+	if _probe_deadline_msec > 0 and now < _probe_deadline_msec:
+		return
+	_probe_nonce += 1
+	_probe_deadline_msec = now + maxi(200, timeout_ms)
+	_send_to_host({"kind": MSG_PING, "nonce": _probe_nonce})
+
+
 func _open_client() -> Error:
+	_socket_lost = false
+	_reconnect_blocked = false
+	_host_supports_ping = false
+	_probe_deadline_msec = 0
+	_last_host_rx_msec = Time.get_ticks_msec()
 	var peer := ENetMultiplayerPeer.new()
 	var result := peer.create_client(_remote_address, _remote_port)
 	if result != OK:
+		_socket_lost = true
 		transport_error.emit("Could not reach %s:%d (error %d)" % [_remote_address, _remote_port, result])
 		return result
 	_peer = peer
@@ -280,6 +338,11 @@ func leave() -> void:
 	_since_seq = 0
 	_reconnect_claims.clear()
 	_expected_campaign_id = ""
+	_socket_lost = false
+	_reconnect_blocked = false
+	_host_supports_ping = false
+	_probe_deadline_msec = 0
+	_last_host_rx_msec = 0
 
 
 func _close_peer() -> void:
@@ -290,10 +353,11 @@ func _close_peer() -> void:
 	_peer_to_player.clear()
 	_player_to_peer.clear()
 	_handshaken = false
+	_probe_deadline_msec = 0
 
 
 func is_connected_to_table() -> bool:
-	if _peer == null:
+	if _peer == null or _socket_lost:
 		return false
 	if _role == Role.GM:
 		return true
@@ -341,7 +405,7 @@ func campaign_supplements() -> Dictionary:
 ## Public view of table seats known to this connection.
 func table_seats() -> Array:
 	if _session != null:
-		return _session.public_seats()
+		return _session.public_seats(connected_players())
 	return _table_seats.duplicate(true)
 
 
@@ -364,10 +428,12 @@ func poll() -> void:
 	# Checked before pumping, not after. A client whose host has gone holds a
 	# peer whose ENet host is already destroyed, and calling poll() on that logs
 	# an engine error every frame for as long as the screen stays open.
-	if _role == Role.PLAYER and _peer.get_connection_status() == MultiplayerPeer.CONNECTION_DISCONNECTED:
+	if _role == Role.PLAYER and (_socket_lost or _peer.get_connection_status() == MultiplayerPeer.CONNECTION_DISCONNECTED):
 		# Local state is kept: the whole point of a stable player_id is that
 		# rejoining resumes rather than restarts.
+		_socket_lost = true
 		_handshaken = false
+		_probe_deadline_msec = 0
 		_report_disconnect()
 		return
 
@@ -393,6 +459,21 @@ func poll() -> void:
 			_handle_as_host(from_peer, message)
 		else:
 			_handle_as_client(message)
+
+	if _role == Role.PLAYER and is_connected_to_table() and _host_supports_ping:
+		var now := Time.get_ticks_msec()
+		if _probe_deadline_msec > 0:
+			if now >= _probe_deadline_msec:
+				_expire_stale_connection()
+		elif _last_host_rx_msec > 0 and now - _last_host_rx_msec >= FOREGROUND_PROBE_INTERVAL_MS:
+			probe_connection()
+
+
+func _expire_stale_connection() -> void:
+	_probe_deadline_msec = 0
+	_close_peer()
+	_socket_lost = true
+	_report_disconnect()
 
 
 # --- Sending ---------------------------------------------------------------
@@ -425,7 +506,7 @@ func send_roster() -> void:
 	if _role == Role.GM and _session != null:
 		_send_to_peer(MultiplayerPeer.TARGET_PEER_BROADCAST, {
 			"kind": MSG_ROSTER,
-			"seats": _session.public_seats(),
+			"seats": _session.public_seats(connected_players()),
 			"optional_rules": _session.get_campaign_optional_rules(),
 			"supplements": _session.get_campaign_supplements(),
 		})
@@ -654,6 +735,11 @@ func _handle_as_host(from_peer: int, message: Dictionary) -> void:
 	match kind:
 		MSG_HELLO:
 			_handle_hello(from_peer, message)
+		MSG_PING:
+			_send_to_peer(from_peer, {
+				"kind": MSG_PONG,
+				"nonce": AlternityNum.as_int(message.get("nonce", 0)),
+			})
 		MSG_ROLL:
 			var player_id := String(_peer_to_player.get(from_peer, ""))
 			# A packet from a peer that never handshook has no seat behind it and
@@ -819,13 +905,14 @@ func _handle_hello(from_peer: int, message: Dictionary) -> void:
 		# merely differently configured -- their numbers are wrong for this table.
 		"optional_rules": _session.get_campaign_optional_rules(),
 		"supplements": _session.get_campaign_supplements(),
-		"seats": _session.public_seats(),
+		"seats": _session.public_seats(connected_players()),
 		# Current state belongs in the welcome, not in a later broadcast. A
 		# returning player is not fully reconnected until they know the fight the
 		# GM is currently running.
 		"round": ActionRound.from_dict(_session.current_round()).to_public_dict() if not _session.current_round().is_empty() else {},
 		"pending_checks": _session.pending_checks_for(player_id),
 		"pending_attacks": _session.pending_attacks_for(player_id, true),
+		"supports_ping": true,
 	})
 
 	# Replay what they missed. A first-time joiner asks from 0 and gets the tail
@@ -905,12 +992,15 @@ func _configure_peer(peer_id: int) -> void:
 	if remote == null:
 		return
 	remote.set_timeout(PEER_TIMEOUT_LIMIT, PEER_TIMEOUT_MIN_MS, PEER_TIMEOUT_MAX_MS)
+	remote.ping_interval(PEER_PING_INTERVAL_MS)
 
 
 func _on_peer_disconnected(peer_id: int) -> void:
 	if _role == Role.PLAYER:
 		if peer_id == MultiplayerPeer.TARGET_PEER_SERVER:
 			_handshaken = false
+			_socket_lost = true
+			_probe_deadline_msec = 0
 			_report_disconnect()
 		return
 
@@ -923,6 +1013,7 @@ func _on_peer_disconnected(peer_id: int) -> void:
 	if AlternityNum.as_int(_player_to_peer.get(player_id, 0)) == peer_id:
 		_player_to_peer.erase(player_id)
 	player_disconnected.emit(player_id)
+	send_roster()
 
 
 func _report_disconnect() -> void:
@@ -935,7 +1026,11 @@ func _report_disconnect() -> void:
 # --- Client handlers -------------------------------------------------------
 
 func _handle_as_client(message: Dictionary) -> void:
+	_last_host_rx_msec = Time.get_ticks_msec()
+	_probe_deadline_msec = 0
 	match String(message.get("kind", "")):
+		MSG_PONG:
+			return
 		MSG_ROSTER:
 			if message.get("optional_rules") is Dictionary:
 				_campaign_optional_rules = message["optional_rules"].duplicate(true)
@@ -947,6 +1042,7 @@ func _handle_as_client(message: Dictionary) -> void:
 				roster_changed.emit()
 		MSG_TABLE_INFO:
 			if AlternityNum.as_int(message.get("protocol", 0)) != PROTOCOL_VERSION:
+				_reconnect_blocked = true
 				transport_error.emit("This app is a different version from the GM's.")
 				return
 			_campaign_id = String(message.get("campaign_id", ""))
@@ -980,6 +1076,9 @@ func _handle_as_client(message: Dictionary) -> void:
 			_campaign_supplements = table_supps.duplicate(true) if typeof(table_supps) == TYPE_DICTIONARY else {}
 			var s_list = message.get("seats", [])
 			_table_seats = s_list.duplicate(true) if typeof(s_list) == TYPE_ARRAY else []
+			_host_supports_ping = bool(message.get("supports_ping", false))
+			_socket_lost = false
+			_reconnect_blocked = false
 			_handshaken = true
 			player_connected.emit(_local_player_id, bool(message.get("is_reconnect", false)))
 			var round_data = message.get("round", {})
@@ -1001,6 +1100,7 @@ func _handle_as_client(message: Dictionary) -> void:
 						attack_received.emit(attack)
 		MSG_DENIED:
 			_handshaken = false
+			_reconnect_blocked = true
 			transport_error.emit(String(message.get("reason", "The GM refused the connection.")))
 		MSG_REPLAY:
 			var events = message.get("events", [])

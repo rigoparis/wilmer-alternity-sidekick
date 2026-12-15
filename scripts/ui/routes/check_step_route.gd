@@ -28,6 +28,7 @@ var _stepper: NumberStepper
 var _reason_field: LineEdit
 var _preview: Label
 var _recipients: Array = []
+var _default_recipient: String = ""
 var _recipient: OptionButton
 
 
@@ -38,6 +39,7 @@ func configure(props: Dictionary) -> void:
 	_title = String(props.get("title", _title))
 	_confirm_text = String(props.get("confirm_text", _confirm_text))
 	_recipients = props.get("recipients", [])
+	_default_recipient = String(props.get("default_recipient", ""))
 
 	var data = props.get("check", {})
 	_check = Check.from_dict(data) if typeof(data) == TYPE_DICTIONARY else Check.new()
@@ -76,9 +78,15 @@ func _build() -> void:
 		_recipient.custom_minimum_size = Vector2(1, 42)
 		_recipient.add_item("Everyone")
 		_recipient.set_item_metadata(0, "")
+		var selected_idx := 0
 		for entry in _recipients:
+			var rid := String(entry.get("id", ""))
 			_recipient.add_item(String(entry.get("name", "Character")))
-			_recipient.set_item_metadata(_recipient.item_count - 1, String(entry.get("id", "")))
+			var idx := _recipient.item_count - 1
+			_recipient.set_item_metadata(idx, rid)
+			if not _default_recipient.is_empty() and rid == _default_recipient:
+				selected_idx = idx
+		_recipient.select(selected_idx)
 		box.add_child(_recipient)
 
 	var heading := Label.new()

@@ -41,6 +41,13 @@ static func format_player(event: Dictionary, actor_name: String, target_name: St
 			var skill := String(payload.get("skill_name", "a spell"))
 			var degree := String(payload.get("degree", ""))
 			return "%s cast %s on %s (%s)!" % [actor_name, skill, target_name, degree]
+		CampaignSession.EVENT_PERK_FLAW_GRANT:
+			var kind_label := "perk" if String(payload.get("kind", "")) == "perk" else "flaw"
+			var opt_name := String(payload.get("option_name", payload.get("option_id", "a trait")))
+			var reason := String(payload.get("reason", "")).strip_edges()
+			if reason.is_empty():
+				return "%s received the %s %s (GM-given)" % [actor_name, kind_label, opt_name]
+			return "%s received the %s %s (GM-given -- %s)" % [actor_name, kind_label, opt_name, reason]
 	return String(event.get("kind", ""))
 
 
@@ -87,6 +94,13 @@ static func format_gm(event: Dictionary, actor_name: String, resolve_name: Calla
 			var skill := String(payload.get("skill_name", "a spell"))
 			var degree := String(payload.get("degree", ""))
 			return "%s  %s cast %s on %s (%s)!" % [stamp, actor_name, skill, target_name, degree]
+		CampaignSession.EVENT_PERK_FLAW_GRANT:
+			var kind_label := "perk" if String(payload.get("kind", "")) == "perk" else "flaw"
+			var opt_name := String(payload.get("option_name", payload.get("option_id", "a trait")))
+			var reason := String(payload.get("reason", "")).strip_edges()
+			if reason.is_empty():
+				return "%s  %s given %s: %s (GM-given)" % [stamp, actor_name, kind_label, opt_name]
+			return "%s  %s given %s: %s (GM-given -- %s)" % [stamp, actor_name, kind_label, opt_name, reason]
 	return "%s  %s: %s" % [stamp, kind, actor_name]
 
 

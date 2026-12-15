@@ -47,6 +47,7 @@ const PRESENCE_INTERVAL := 1.0
 const SHORTCUT_COUNT := 6
 
 const AP_AWARD_ROUTE := preload("res://scenes/ui/routes/ap_award_route.tscn")
+const CATALOG_ROUTE := preload("res://scenes/ui/routes/catalog_route.tscn")
 const CHECK_STEP_ROUTE := preload("res://scenes/ui/routes/check_step_route.tscn")
 const CHARACTER_VIEW_ROUTE := preload("res://scenes/ui/routes/character_view_route.tscn")
 const COMBAT_ATTACK_ROUTE := preload("res://scenes/ui/routes/combat_attack_route.tscn")
@@ -54,6 +55,7 @@ const COMBAT_BLAST_ROUTE := preload("res://scenes/ui/routes/combat_blast_route.t
 const DICE_TRAY_ROUTE := preload("res://scenes/ui/routes/dice_tray_route.tscn")
 const SKILL_PICK_ROUTE := preload("res://scenes/ui/routes/skill_pick_route.tscn")
 const TABLE_SETTINGS_ROUTE := preload("res://scenes/ui/routes/table_settings_route.tscn")
+const PERKS_FLAWS_TAB_SCRIPT := preload("res://scripts/ui/tabs/tab_perks_flaws.gd")
 
 var _session: CampaignSession
 var _store: CampaignStore
@@ -89,7 +91,7 @@ var _shortcut_row: GridContainer
 var _npc_list: VBoxContainer
 var _last_hit: Dictionary = {}
 var _last_blast_roll: Dictionary = {}
-var _roster_list: VBoxContainer
+var _roster_list: GridContainer
 var _roster_note: Label
 var _chat_field: LineEdit
 var _chat_target: OptionButton
@@ -1535,9 +1537,11 @@ func _build_roster(parent: Container) -> void:
 	_roster_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_roster_note.custom_minimum_size = Vector2(1, 0)
 
-	_roster_list = VBoxContainer.new()
+	_roster_list = GridContainer.new()
+	_roster_list.columns = 2 if _is_wide() else 1
 	_roster_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_roster_list.add_theme_constant_override("separation", Widgets.GAP_SECTION)
+	_roster_list.add_theme_constant_override("h_separation", Widgets.GAP_SECTION)
+	_roster_list.add_theme_constant_override("v_separation", Widgets.GAP_SECTION)
 	section.add_child(_roster_list)
 
 	var table_award := Button.new()
@@ -1689,6 +1693,7 @@ func _build_pending_check(check: SkillCheck) -> void:
 func _render_shortcuts() -> void:
 	if _shortcut_row == null:
 		return
+	_shortcut_row.columns = 3 if _is_wide() else 2
 	for child in _shortcut_row.get_children():
 		child.hide()
 		child.queue_free()
@@ -1707,6 +1712,9 @@ func _render_shortcuts() -> void:
 ## The GM's own seat is not listed. It carries no character and cannot be awarded
 ## points, so a row for it is a row of blanks.
 func _render_roster() -> void:
+	if _roster_list == null:
+		return
+	_roster_list.columns = 2 if _is_wide() else 1
 	for child in _roster_list.get_children():
 		child.hide()
 		child.queue_free()
@@ -1725,12 +1733,18 @@ func _build_roster_card(seat: Dictionary) -> void:
 	var snapshot := _combat_snapshot(player_id)
 	var has_character := CharacterSnapshot.is_usable(snapshot)
 	var connected: bool = _host != null and _host.is_hosting() and _host.is_player_connected(player_id)
+	var raw_char: Dictionary = CharacterSnapshot.character_of(snapshot) if has_character else {}
+	var condition: String = String(_rules.combat.condition_of(raw_char)) if (has_character and _rules != null) else ""
+	var is_critical: bool = condition in ["Dead", "Unconscious", "Dying"]
+	var is_hurt: bool = is_critical or condition.begins_with("Hurt")
 
+	var border_color: Color = _palette.warning if is_critical else (_palette.accent if connected else _palette.border)
 	var panel := PanelContainer.new()
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	panel.add_theme_stylebox_override(
 		"panel",
-		Widgets.flat_style(_palette.surface, _palette.accent if connected else _palette.border, 8)
+		Widgets.flat_style(_palette.surface, border_color, 8)
 	)
 	_roster_list.add_child(panel)
 
@@ -1752,7 +1766,7 @@ func _build_roster_card(seat: Dictionary) -> void:
 	if has_character:
 		var portrait := PortraitView.add_to(
 			top,
-			String(CharacterSnapshot.character_of(snapshot).get("portrait", "")),
+			String(raw_char.get("portrait", "")),
 			CharacterSnapshot.hero_name_of(snapshot),
 			_palette,
 			48
@@ -1782,11 +1796,41 @@ func _build_roster_card(seat: Dictionary) -> void:
 	ap.size_flags_horizontal = Control.SIZE_SHRINK_END
 	top.add_child(ap)
 
-	var subtitle := "%s%s" % [
-		String(seat.get("player_name", "Character")),
-		"  -  connected" if connected else "",
-	]
-	Widgets.muted_text(box, subtitle, _palette, Widgets.FONT_CAPTION)
+	var sub_parts: Array = [String(seat.get("player_name", "Player"))]
+	if has_character:
+		var summary := _summary_of(snapshot)
+		var lvl := AlternityNum.as_int(summary.get("achievement_level", snapshot.get("level", 1)), 1)
+		var sp_name := String(_rules.get_species_by_id(AlternityNum.as_int(raw_char.get("species_id", 0))).get("name", "")) if _rules != null else ""
+		var prof_name := String(_rules.get_profession_by_id(AlternityNum.as_int(raw_char.get("profession_id", 0))).get("name", "")) if _rules != null else ""
+		var identity_bits: Array = ["Lv %d" % lvl]
+		if not sp_name.is_empty():
+			identity_bits.append(sp_name)
+		if not prof_name.is_empty():
+			identity_bits.append(prof_name)
+		sub_parts.append(" ".join(identity_bits))
+		sub_parts.append("updated %s" % CharacterSnapshot.freshness(snapshot))
+	Widgets.muted_text(box, " · ".join(sub_parts), _palette, Widgets.FONT_CAPTION)
+
+	var pills := HFlowContainer.new()
+	pills.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pills.add_theme_constant_override("h_separation", 6)
+	pills.add_theme_constant_override("v_separation", 4)
+	box.add_child(pills)
+
+	Widgets.pill(pills, "Online" if connected else "Offline", _palette, _palette.accent if connected else Color.TRANSPARENT)
+	if has_character and not condition.is_empty():
+		var dmg: Dictionary = raw_char.get("damage", {})
+		var injured := (
+			AlternityNum.as_int(dmg.get("stun", 0)) > 0
+			or AlternityNum.as_int(dmg.get("wound", 0)) > 0
+			or AlternityNum.as_int(dmg.get("mortal", 0)) > 0
+			or AlternityNum.as_int(dmg.get("fatigue", 0)) > 0
+		)
+		var cond_label: String = "Injured" if (condition == "Unhurt" and injured) else condition
+		var cond_tone: Color = _palette.warning if is_hurt else (_palette.text if injured else _palette.accent)
+		Widgets.pill(pills, cond_label, _palette, cond_tone)
+		for fx_name in CharacterSnapshot.active_fx_names(raw_char):
+			Widgets.pill(pills, String(fx_name), _palette, _palette.accent)
 
 	if has_character:
 		_build_key_numbers(box, snapshot)
@@ -1808,6 +1852,32 @@ func _build_roster_card(seat: Dictionary) -> void:
 	var adjust := _small_button("Set AP", _on_set_ap_pressed.bind(player_id))
 	adjust.tooltip_text = "Correct this seat's achievement point total"
 	actions.add_child(adjust)
+	var give_perk := _small_button("Give Perk", _on_grant_perk_flaw_pressed.bind(player_id, "perk"))
+	give_perk.tooltip_text = "Grant a GM-given perk to this player's character (0 SP, ignores the 3-perk limit)"
+	actions.add_child(give_perk)
+	var give_flaw := _small_button("Give Flaw", _on_grant_perk_flaw_pressed.bind(player_id, "flaw"))
+	give_flaw.tooltip_text = "Give a GM-given flaw to this player's character (0 bonus SP, ignores the 3-flaw limit)"
+	actions.add_child(give_flaw)
+
+	var quick_row := GridContainer.new()
+	quick_row.columns = 3 if _is_wide() else 2
+	quick_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	quick_row.add_theme_constant_override("h_separation", Widgets.GAP_ROW)
+	quick_row.add_theme_constant_override("v_separation", Widgets.GAP_ROW)
+	box.add_child(quick_row)
+
+	var call_chk := _small_button("Call check", _on_call_check_for_player_pressed.bind(player_id))
+	call_chk.tooltip_text = "Ask this player to roll a skill check"
+	quick_row.add_child(call_chk)
+
+	var attack_btn := _small_button("Attack", _on_attack_pressed.bind(player_id))
+	attack_btn.disabled = not has_character
+	attack_btn.tooltip_text = "Declare an attack against this character"
+	quick_row.add_child(attack_btn)
+
+	var whisper_btn := _small_button("Whisper", _on_whisper_pressed.bind(player_id))
+	whisper_btn.tooltip_text = "Send a private message to this player"
+	quick_row.add_child(whisper_btn)
 
 
 ## Durability, action check and last resorts -- what a GM asks a player for.
@@ -1825,23 +1895,45 @@ func _build_key_numbers(parent: Container, snapshot: Dictionary) -> void:
 		)
 		return
 
+	var raw_char: Dictionary = CharacterSnapshot.character_of(snapshot)
+	var damage: Dictionary = raw_char.get("damage", {})
+	var temp_dur: Dictionary = raw_char.get("temporary_durability", {})
 	var durability: Dictionary = summary.get("durability", {})
 	var action: Dictionary = summary.get("action_check", {})
 	var resorts: Dictionary = summary.get("last_resorts", {})
 
+	var tracks := GridContainer.new()
+	tracks.columns = 2
+	tracks.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tracks.add_theme_constant_override("h_separation", Widgets.GAP_SECTION)
+	tracks.add_theme_constant_override("v_separation", Widgets.GAP_TIGHT)
+	parent.add_child(tracks)
+
+	for spec in [
+		["Stun", "stun", false],
+		["Wound", "wound", false],
+		["Mortal", "mortal", true],
+		["Fatigue", "fatigue", false],
+	]:
+		var label_text := String(spec[0])
+		var key := String(spec[1])
+		var always_warn_nonzero := bool(spec[2])
+		var marked := AlternityNum.as_int(damage.get(key, 0))
+		var maximum := AlternityNum.as_int(durability.get(key, 0))
+		var temp_max := AlternityNum.as_int(temp_dur.get("max_" + key, 0))
+		var temp_used := AlternityNum.as_int(temp_dur.get(key, 0))
+		var temp_left := maxi(0, temp_max - temp_used)
+		var suffix := " (+%d)" % temp_left if temp_left > 0 else ""
+		var warn := (marked > 0) if always_warn_nonzero else (maximum > 0 and marked * 2 >= maximum)
+		Widgets.mini_bar(tracks, label_text, marked, maximum, _palette, warn, suffix)
+
 	var grid := GridContainer.new()
-	grid.columns = 3 if _is_wide() else 1
+	grid.columns = 2
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	grid.add_theme_constant_override("h_separation", Widgets.GAP_SECTION)
 	grid.add_theme_constant_override("v_separation", Widgets.GAP_TIGHT)
 	parent.add_child(grid)
 
-	_metric(grid, "Durability", "%d/%d/%d/%d" % [
-		AlternityNum.as_int(durability.get("stun", 0)),
-		AlternityNum.as_int(durability.get("wound", 0)),
-		AlternityNum.as_int(durability.get("mortal", 0)),
-		AlternityNum.as_int(durability.get("fatigue", 0)),
-	])
 	_metric(grid, "Action check", "%d/%d/%d %s" % [
 		AlternityNum.as_int(action.get("ordinary", 0)),
 		AlternityNum.as_int(action.get("good", 0)),
@@ -2083,7 +2175,31 @@ func _on_call_check_pressed() -> void:
 	await _call_check_for(skill)
 
 
-func _call_check_for(skill: Dictionary) -> void:
+func _on_call_check_for_player_pressed(player_id: String) -> void:
+	if _router == null:
+		return
+	var skill = await _router.push(SKILL_PICK_ROUTE, {
+		"palette": _palette,
+		"rules": _rules,
+		"title": "What should %s roll?" % _player_name(player_id),
+		"shortcuts": _session.most_checked(SHORTCUT_COUNT),
+	})
+	if not is_instance_valid(self) or typeof(skill) != TYPE_DICTIONARY or skill.is_empty():
+		return
+	await _call_check_for(skill, player_id)
+
+
+func _on_whisper_pressed(player_id: String) -> void:
+	if _chat_target == null:
+		return
+	for i in _chat_target.item_count:
+		if String(_chat_target.get_item_metadata(i)) == player_id:
+			_chat_target.select(i)
+			break
+	focus_chat()
+
+
+func _call_check_for(skill: Dictionary, default_recipient: String = "") -> void:
 	var skill_id := AlternityNum.as_int(skill.get("id", -1), -1)
 	var recipients: Array = []
 	for seat in _session.seats:
@@ -2100,6 +2216,7 @@ func _call_check_for(skill: Dictionary) -> void:
 		"title": "How hard is it?",
 		"confirm_text": "Request check",
 		"recipients": recipients,
+		"default_recipient": default_recipient,
 	})
 	if not is_instance_valid(self) or typeof(chosen) != TYPE_DICTIONARY:
 		return
@@ -2212,6 +2329,78 @@ func _on_set_ap_pressed(player_id: String) -> void:
 	_session.set_seat_ap(player_id, AlternityNum.as_int(result.get("amount", 0)))
 	_store.save(_session)
 	_broadcast_recent()
+	refresh()
+
+
+func _on_grant_perk_flaw_pressed(player_id: String, kind: String) -> void:
+	if _router == null or _rules == null or _session == null:
+		return
+	var is_perk := kind == "perk"
+	var seat := _session.seat_for(player_id)
+	if seat.is_empty():
+		return
+
+	var snapshot := _combat_snapshot(player_id)
+	var filter_char: Dictionary = CharacterSnapshot.character_of(snapshot)
+	if filter_char.is_empty():
+		filter_char = {
+			"optional_rules": _session.get_campaign_optional_rules(),
+			"supplements": _session.get_campaign_supplements(),
+		}
+	var entries: Array = PERKS_FLAWS_TAB_SCRIPT.build_catalog_entries(_rules, filter_char, kind)
+	var entries_by_id: Dictionary = {}
+	for entry in entries:
+		entries_by_id[String(entry.get("id", ""))] = entry
+
+	var target_name := _player_name(player_id)
+	var chosen = await _router.push(CATALOG_ROUTE, {
+		"palette": _palette,
+		"title": ("Give Perk to %s" if is_perk else "Give Flaw to %s") % target_name,
+		"entries": entries,
+		"budget_fn": func(selected_ids: Array) -> String:
+			if is_perk:
+				return "GM-given perk (0 SP, ignores the 3-perk limit)  -  %d selected" % selected_ids.size()
+			return "GM-given flaw (0 bonus SP, ignores the 3-flaw limit)  -  %d selected" % selected_ids.size(),
+	})
+	if not is_instance_valid(self) or typeof(chosen) != TYPE_ARRAY or chosen.is_empty():
+		return
+
+	# Deduplicate by option_id if multiple tiers of one graded perk/flaw were picked.
+	var ordered_ids: Array = []
+	var picked_by_option: Dictionary = {}
+	for entry_id in chosen:
+		var raw_id := String(entry_id)
+		var parts := raw_id.split(PERKS_FLAWS_TAB_SCRIPT.TIER_SEPARATOR)
+		var option_id := parts[0]
+		var value := AlternityNum.as_int(parts[1]) if parts.size() > 1 else 0
+		if option_id.is_empty() or value <= 0:
+			continue
+		var catalog_entry: Dictionary = entries_by_id.get(raw_id, {})
+		var display_name := String(catalog_entry.get("name", option_id))
+		if not picked_by_option.has(option_id):
+			ordered_ids.append(option_id)
+		picked_by_option[option_id] = {
+			"option_id": option_id,
+			"option_name": display_name,
+			"value": value,
+		}
+
+	if ordered_ids.is_empty():
+		return
+
+	var granted_events: Array = []
+	for option_id in ordered_ids:
+		var item: Dictionary = picked_by_option[option_id]
+		granted_events.append(_session.grant_perk_or_flaw(
+			player_id,
+			kind,
+			String(item["option_id"]),
+			String(item["option_name"]),
+			AlternityNum.as_int(item["value"])
+		))
+	_store.save(_session)
+	if _host != null:
+		_host.broadcast_events(granted_events)
 	refresh()
 
 
@@ -2397,6 +2586,14 @@ func _exit_tree() -> void:
 	if _host != null:
 		_host.dispose()
 	set_process(false)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_RESIZED and _roster_list != null and _session != null:
+		var want_roster_cols := 2 if _is_wide() else 1
+		if _roster_list.columns != want_roster_cols:
+			_render_roster()
+			_render_shortcuts()
 
 
 # --- Campaign-owned NPCs ---------------------------------------------------

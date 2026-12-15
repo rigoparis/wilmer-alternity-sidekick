@@ -30,6 +30,9 @@ signal buff_applied(buff: Dictionary)
 ## The GM awarded points, and they have been applied to the committed hero.
 signal ap_applied(amount: int, reason: String)
 
+## The GM granted a GM-given perk or flaw, and it has been applied to the committed hero.
+signal perk_flaw_applied(kind: String, option_name: String, reason: String)
+
 ## The GM asked for a check, or answered one.
 signal check_arrived(check: SkillCheck)
 
@@ -140,6 +143,7 @@ var _simulated_character_state: Dictionary = {}
 var _reconnect_due_msec: int = 0
 var _reconnect_attempts: int = 0
 var _syncing_character := false
+var _pending_trait_grants: Array = []
 
 
 func _apply_without_auto_sync(sections: Array, action: Callable) -> Variant:
@@ -215,17 +219,64 @@ func is_connected_to_table() -> bool:
 	return transport != null and transport.is_connected_to_table()
 
 
+func is_reconnecting() -> bool:
+	if transport == null or transport.is_connected_to_table():
+		return false
+	return _reconnect_due_msec > 0 or transport.needs_reconnect() or transport.is_connecting()
+
+
+func can_reconnect() -> bool:
+	return transport != null and transport.can_reconnect()
+
+
+## Trigger an immediate reconnect attempt (e.g. from the Reconnect button),
+## resetting exponential backoff and clearing any stale retry delay.
+func reconnect_now() -> Error:
+	if transport == null or not transport.can_reconnect():
+		return ERR_UNCONFIGURED
+	if transport.is_connected_to_table():
+		return OK
+	_reconnect_attempts = 0
+	_reconnect_due_msec = 0
+	var err := transport.reconnect()
+	if err != OK:
+		_schedule_reconnect()
+	changed.emit()
+	return err
+
+
 ## Deliver whatever has arrived. Driven by whoever owns this -- the shell -- so
 ## the connection survives the player moving between tabs.
 func poll() -> void:
 	if transport == null:
 		return
 	transport.poll()
+	if transport.needs_reconnect() and _reconnect_due_msec <= 0:
+		_schedule_reconnect()
 	if _reconnect_due_msec <= 0 or Time.get_ticks_msec() < _reconnect_due_msec:
 		return
 	_reconnect_due_msec = 0
 	if transport.reconnect() != OK:
 		_schedule_reconnect()
+
+
+## Called when the app returns to the foreground after mobile app switching.
+##
+## Reconnects immediately if the socket dropped while suspended (bypassing
+## backoff), or probes the existing connection so a socket silently killed by
+## the OS is detected and replaced within seconds.
+func on_app_resumed() -> void:
+	if transport == null:
+		return
+	if transport.needs_reconnect() or transport.is_connecting():
+		_reconnect_attempts = 0
+		_reconnect_due_msec = 0
+		if transport.reconnect() != OK:
+			_schedule_reconnect()
+		changed.emit()
+		return
+	if transport.is_connected_to_table():
+		transport.probe_connection()
 
 
 # --- The committed character -----------------------------------------------
@@ -248,6 +299,12 @@ func restore_character(character_doc: CharacterDoc) -> void:
 func commit(character_doc: CharacterDoc) -> Dictionary:
 	doc = character_doc
 	var applied := _apply_campaign_rules()
+	if not _pending_trait_grants.is_empty():
+		var queued := _pending_trait_grants.duplicate(true)
+		_pending_trait_grants.clear()
+		for grant_payload in queued:
+			if typeof(grant_payload) == TYPE_DICTIONARY:
+				_apply_perk_flaw_grant(grant_payload)
 	push_character()
 	changed.emit()
 	return applied
@@ -382,6 +439,7 @@ func leave() -> void:
 	doc = null
 	_reconnect_due_msec = 0
 	_reconnect_attempts = 0
+	_pending_trait_grants.clear()
 
 
 # --- Incoming --------------------------------------------------------------
@@ -406,6 +464,9 @@ func _on_transport_connected(player_id: String, is_reconnect: bool) -> void:
 	if identity != null and transport != null:
 		identity.remember(campaign_id(), player_id, transport.last_seen_seq(), campaign_name)
 	_recover_staged_attacks()
+	if is_reconnect and doc != null:
+		_apply_campaign_rules()
+		push_character()
 	if is_reconnect:
 		changed.emit()
 
@@ -1021,6 +1082,9 @@ func _absorb(event: Dictionary) -> void:
 	if kind == CampaignSession.EVENT_BUFF:
 		_absorb_buff(event)
 		return
+	if kind == CampaignSession.EVENT_PERK_FLAW_GRANT:
+		_absorb_perk_flaw_grant(event)
+		return
 	if kind == CampaignSession.EVENT_AP_SET:
 		if transport != null and String(event.get("player_id", "")) == transport.local_player_id() and doc != null:
 			var payload_set: Dictionary = event.get("payload", {}) if typeof(event.get("payload")) == TYPE_DICTIONARY else {}
@@ -1057,6 +1121,56 @@ func _absorb(event: Dictionary) -> void:
 	# them, so the copy the GM holds has to follow.
 	push_character()
 	ap_applied.emit(amount, reason)
+
+
+## The GM granted a GM-given perk or flaw to this seat.
+func _absorb_perk_flaw_grant(event: Dictionary) -> void:
+	if transport == null or String(event.get("player_id", "")) != transport.local_player_id():
+		return
+	var payload: Dictionary = event.get("payload", {}) if typeof(event.get("payload")) == TYPE_DICTIONARY else {}
+	var option_id := String(payload.get("option_id", "")).strip_edges()
+	if option_id.is_empty():
+		return
+	if doc == null:
+		_pending_trait_grants.append(payload.duplicate(true))
+		var trait_kind := "perk" if String(payload.get("kind", "")) == "perk" else "flaw"
+		var opt_name := String(payload.get("option_name", option_id))
+		trouble.emit("The GM gave you the %s \"%s\"; it will apply once you choose a hero." % [trait_kind, opt_name])
+		return
+	_apply_perk_flaw_grant(payload)
+
+
+func _apply_perk_flaw_grant(payload: Dictionary) -> void:
+	if doc == null or rules == null:
+		return
+	var trait_kind := "perk" if String(payload.get("kind", "")) == "perk" else "flaw"
+	var option_id := String(payload.get("option_id", "")).strip_edges()
+	if option_id.is_empty():
+		return
+	var def: Dictionary = rules.get_perk_by_id(option_id) if trait_kind == "perk" else rules.get_flaw_by_id(option_id)
+	if def.is_empty():
+		return
+	var value := AlternityNum.as_int(payload.get("value", 0))
+	if value <= 0:
+		var options: Array = def.get("cost_options" if trait_kind == "perk" else "bonus_options", [])
+		if not options.is_empty():
+			value = AlternityNum.as_int(options[0])
+	if value <= 0:
+		return
+	var opt_name := String(payload.get("option_name", def.get("name", option_id))).strip_edges()
+	var reason := String(payload.get("reason", "")).strip_edges()
+	_apply_without_auto_sync(CharacterDoc.ALL, func(character):
+		if trait_kind == "perk":
+			rules.set_perk_selected(character, option_id, value)
+			rules.set_perk_gm_given(character, option_id, true)
+		else:
+			rules.set_flaw_selected(character, option_id, value)
+			rules.set_flaw_gm_given(character, option_id, true)
+	)
+	if store != null:
+		store.save(doc)
+	push_character()
+	perk_flaw_applied.emit(trait_kind, opt_name, reason)
 
 
 ## A buff or beneficial skill (e.g. Fortitude) arrived for this character.
