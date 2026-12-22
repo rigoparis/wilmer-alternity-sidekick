@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       # Setup Java & Android SDK for the Android build
       - name: Setup Java JDK 17
@@ -109,10 +111,20 @@ jobs:
             exit 1
           fi
 
+      # Build structured patch notes from docs/releases/<tag>.md or git history
+      # between the previous tag and this tag (skipping release-bump commits).
+      - name: Generate release notes
+        run: |
+          python3 tools/generate_release_notes.py "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --output release_notes.md
+          cat release_notes.md
+
       # Create GitHub Release and upload assets
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
+          body_path: release_notes.md
           files: |
             builds/windows/WilmerAlternitySidekick.exe
             builds/android/WilmerAlternitySidekick.apk
