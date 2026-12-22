@@ -1,6 +1,11 @@
 extends RouteScene
 ## Pull-and-release physical dice, with results kept beside the tray.
 
+## Emitted immediately when a non-rerollable throw finishes settling, before the
+## roller presses Done/Continue. Allows the caller to broadcast the settled fact
+## to the GM/table right away without waiting for the tray to be dismissed.
+signal settled(outcome: Dictionary)
+
 const Check := preload("res://scripts/core/session/skill_check.gd")
 const Tray := preload("res://scripts/core/dice/dice_tray.gd")
 const Source := preload("res://scripts/core/dice/physical_dice_source.gd")
@@ -35,6 +40,8 @@ var _aim_overlay: Control
 
 var _resolved: Dictionary = {}
 var _rolling: bool = false
+var _on_settled: Callable = Callable()
+var _committed: bool = false
 
 # Pull gesture launch parameters
 var _hand_3d: Vector3 = Vector3(0.0, 3.2, 1.8)
@@ -70,6 +77,9 @@ func configure(props: Dictionary) -> void:
 	_rules = props.get("rules", null)
 	_label = String(props.get("label", "Roll"))
 	_allow_reroll = bool(props.get("allow_reroll", false))
+	var settle_cb = props.get("on_settled", Callable())
+	_on_settled = settle_cb if typeof(settle_cb) == TYPE_CALLABLE else Callable()
+	_committed = false
 
 	var check_data = props.get("check", null)
 	if typeof(check_data) == TYPE_DICTIONARY and not check_data.is_empty():
@@ -638,7 +648,7 @@ func _build_action_bar(parent: Container) -> void:
 
 	_done_button = Button.new()
 	_done_button.name = "DoneButton"
-	_done_button.text = "Send Result" if _allow_reroll else "Continue"
+	_done_button.text = "Send Result" if _allow_reroll else "Done"
 	_done_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_done_button.custom_minimum_size = Vector2(0, 48)
 	_done_button.visible = false
@@ -705,7 +715,13 @@ func _on_roll_pressed() -> void:
 	if not is_instance_valid(self):
 		return
 	_rolling = false
-	_tray_status.text = "Result" if not _tray.was_forced() else "Result • time limit reached"
+	if not _allow_reroll and not _committed and not _resolved.is_empty():
+		_committed = true
+		settled.emit(_resolved)
+		if _on_settled.is_valid():
+			_on_settled.call(_resolved)
+	var status_prefix := "Result recorded" if (_committed and not _allow_reroll) else "Result"
+	_tray_status.text = status_prefix if not _tray.was_forced() else "%s • time limit reached" % status_prefix
 	_tray_status.add_theme_color_override("font_color", _palette.accent)
 	_outcome_card.visible = true
 	_roll_button.visible = false

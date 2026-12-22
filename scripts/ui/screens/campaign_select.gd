@@ -108,6 +108,16 @@ func _build_banner(parent: Container) -> void:
 		"A campaign is the table you keep between sittings: who plays, which hero they play, and everything that happened.",
 		_palette
 	)
+	var network_note := Widgets.text(
+		box,
+		"Joining a table? Make sure your device is connected to the same Wi-Fi / local network as the GM.",
+		_palette,
+		Widgets.FONT_CAPTION,
+		_palette.accent
+	)
+	network_note.name = "SameNetworkNotice"
+	network_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	network_note.custom_minimum_size = Vector2(1, 0)
 
 
 func _build_actions(parent: Container) -> void:

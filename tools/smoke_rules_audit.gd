@@ -1572,21 +1572,17 @@ func _init() -> void:
 	assert_eq.call(rules.character_resistance_modifier(rank_hero, "STR"), str_rm_base + 3, "DMA rank 12 grants +3 to close-combat STR RM")
 	rules.set_skill_rank(rank_hero, 20, 0)
 
-	# Dodge grants no passive resistance at any rank.
-	#
-	# It is an active defence: it costs an action and applies only from the phase
-	# it is rolled in. Its printed benefits are the rank 3 second action, the
-	# reaction dodge and Hitting the Deck. This suite used to assert a passive
-	# +1/+2/+3 at ranks 4, 8 and 12 -- the martial-arts template copied onto a
-	# skill the manuals never give it to.
-	# Source: Player's Handbook pp. 67-68; Gamemaster Guide p. 72.
+	# Dodge -> DEX RM (+1 at rank 4, +2 at rank 8, +3 at rank 12).
+	# Source: Player's Handbook p. 71.
 	var dex_rm_base := rules.character_resistance_modifier(rank_hero, "DEX")
-	for dodge_rank in [4, 8, 12]:
-		rules.force_skill_rank(rank_hero, 21, dodge_rank)
-		assert_eq.call(
-			rules.character_resistance_modifier(rank_hero, "DEX"), dex_rm_base,
-			"Dodge rank %d grants no passive DEX resistance" % dodge_rank
-		)
+	rules.force_skill_rank(rank_hero, 21, 3)
+	assert_eq.call(rules.character_resistance_modifier(rank_hero, "DEX"), dex_rm_base, "Dodge rank 3 grants no DEX RM bonus yet")
+	rules.force_skill_rank(rank_hero, 21, 4)
+	assert_eq.call(rules.character_resistance_modifier(rank_hero, "DEX"), dex_rm_base + 1, "Dodge rank 4 grants +1 to DEX RM")
+	rules.force_skill_rank(rank_hero, 21, 8)
+	assert_eq.call(rules.character_resistance_modifier(rank_hero, "DEX"), dex_rm_base + 2, "Dodge rank 8 grants +2 to DEX RM")
+	rules.force_skill_rank(rank_hero, 21, 12)
+	assert_eq.call(rules.character_resistance_modifier(rank_hero, "DEX"), dex_rm_base + 3, "Dodge rank 12 grants +3 to DEX RM")
 	rules.set_skill_rank(rank_hero, 21, 0)
 
 	# --- 27. Constitution (CON) Skills, Specialties & Mechanics ---

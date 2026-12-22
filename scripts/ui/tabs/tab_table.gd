@@ -1,6 +1,4 @@
 extends SheetTab
-signal encounter_changed
-var _inside_encounter := false
 ##
 ## The table, as a tab on the player's own sheet.
 ##
@@ -19,13 +17,17 @@ var _inside_encounter := false
 ##
 
 const SKILL_PICK_ROUTE := preload("res://scenes/ui/routes/skill_pick_route.tscn")
+const KNOWN_NPC_DETAIL_ROUTE := preload("res://scenes/ui/routes/known_npc_detail_route.tscn")
 
 ## Acrobatics - Dodge. Usable untrained, so there is always something to roll.
 const SKILL_DODGE := AlternityRulesCombat.SKILL_DODGE
 
+signal turn_guide_requested
+
 var _status: Label
 var _reconnect_btn: Button
 var _checks_body: VBoxContainer
+var _combat_section: Control
 var _combat_body: VBoxContainer
 var _chat_field: LineEdit
 var _private_toggle: CheckBox
@@ -33,6 +35,7 @@ var _feed_list: VBoxContainer
 var _feed_empty: Label
 var _last_award: String = ""
 var _roster_body: VBoxContainer
+var _known_npcs_body: VBoxContainer
 
 
 func watched_sections() -> Array:
@@ -46,6 +49,10 @@ func unbind() -> void:
 			[table.changed, _on_table_changed],
 			[table.ap_applied, _on_ap_applied],
 			[table.perk_flaw_applied, _on_perk_flaw_applied],
+			[table.damage_changed_by_table, _on_damage_changed_by_table],
+			[table.durability_request_rejected, _on_durability_request_rejected],
+			[table.fx_energy_changed_by_table, _on_fx_energy_changed_by_table],
+			[table.fx_energy_request_rejected, _on_fx_energy_request_rejected],
 			[table.scene_ended, _on_scene_ended],
 			[table.trouble, _on_trouble],
 			[table.round_changed, _on_round_changed],
@@ -76,6 +83,10 @@ func build(container: Container) -> void:
 		table.changed.connect(_on_table_changed)
 		table.ap_applied.connect(_on_ap_applied)
 		table.perk_flaw_applied.connect(_on_perk_flaw_applied)
+		table.damage_changed_by_table.connect(_on_damage_changed_by_table)
+		table.durability_request_rejected.connect(_on_durability_request_rejected)
+		table.fx_energy_changed_by_table.connect(_on_fx_energy_changed_by_table)
+		table.fx_energy_request_rejected.connect(_on_fx_energy_request_rejected)
 		table.scene_ended.connect(_on_scene_ended)
 		table.trouble.connect(_on_trouble)
 		table.round_changed.connect(_on_round_changed)
@@ -89,6 +100,13 @@ func build(container: Container) -> void:
 	_roster_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	roster.add_child(_roster_body)
 	_render_roster()
+	var known_section := Widgets.section(container, "Known NPCs", ctx.palette)
+	_known_npcs_body = VBoxContainer.new()
+	_known_npcs_body.name = "KnownNpcsBody"
+	_known_npcs_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_known_npcs_body.add_theme_constant_override("separation", Widgets.GAP_ROW)
+	known_section.add_child(_known_npcs_body)
+	_render_known_npcs()
 	_build_called_checks(container, table)
 	_build_combat(container, table)
 	_build_chat(container, table)
@@ -206,7 +224,11 @@ func _render_called_checks(table: TableSession) -> void:
 		col.add_theme_constant_override("separation", Widgets.GAP_TIGHT)
 		margin.add_child(col)
 
-		var skill: Dictionary = ctx.rules.get_skill_by_id(check.skill_id, ctx.doc.raw()) if (ctx.rules != null and ctx.doc != null) else {}
+		var skill: Dictionary = (
+			ctx.rules.resolve_check_skill(check.skill_id, check.fx_skill_name, check.skill_label, ctx.doc.raw())
+			if (ctx.rules != null and ctx.doc != null)
+			else {}
+		)
 		var score: Dictionary = ctx.rules.skill_score(ctx.doc.raw(), skill) if (ctx.doc != null and not skill.is_empty()) else {}
 		var header_row := HBoxContainer.new()
 		header_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -225,6 +247,8 @@ func _render_called_checks(table: TableSession) -> void:
 
 		var title_text := check.skill_label if not check.skill_label.is_empty() else "Skill Check"
 		var heading := Widgets.text(header_row, title_text, ctx.palette, Widgets.FONT_SUBHEADING, ctx.palette.accent)
+		heading.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		heading.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		heading.custom_minimum_size = Vector2(1, 0)
 
@@ -254,7 +278,7 @@ func _render_called_checks(table: TableSession) -> void:
 		roll_btn.text = "Roll Now"
 		roll_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		roll_btn.custom_minimum_size = Vector2(0, 38)
-		roll_btn.add_theme_stylebox_override("normal", Widgets.flat_style(ctx.palette.surface, ctx.palette.accent, 6))
+		Widgets.apply_button_style(roll_btn, ctx.palette.surface, ctx.palette.accent, 6)
 		roll_btn.pressed.connect(func(): _on_roll_called_check(check))
 		actions.add_child(roll_btn)
 
@@ -270,11 +294,23 @@ func _render_called_checks(table: TableSession) -> void:
 func _on_roll_called_check(check: SkillCheck) -> void:
 	if ctx == null or ctx.checks == null or ctx.doc == null:
 		return
-	var skill: Dictionary = ctx.rules.get_skill_by_id(check.skill_id, ctx.doc.raw()) if (ctx.rules != null and ctx.doc != null) else {}
-	var rolled = await ctx.checks.run_called(check, ctx.doc, skill)
-	if rolled != null and ctx.table != null:
+	var skill: Dictionary = (
+		ctx.rules.resolve_check_skill(check.skill_id, check.fx_skill_name, check.skill_label, ctx.doc.raw())
+		if (ctx.rules != null and ctx.doc != null)
+		else {}
+	)
+	var settled_flag := [false]
+	var on_settled := func(_resolved: SkillCheck):
+		if settled_flag[0]:
+			return
+		settled_flag[0] = true
+		if is_instance_valid(self) and ctx != null and ctx.table != null:
+			ctx.table.resolve_called_check(check)
+			_render_called_checks(ctx.table)
+	var rolled = await ctx.checks.run_called(check, ctx.doc, skill, on_settled)
+	if not settled_flag[0] and rolled != null and is_instance_valid(self) and ctx != null and ctx.table != null:
 		ctx.table.resolve_called_check(check)
-	if ctx.table != null:
+	if is_instance_valid(self) and ctx != null and ctx.table != null:
 		_render_called_checks(ctx.table)
 
 
@@ -302,11 +338,57 @@ func _on_initiate_check_pressed() -> void:
 ## bought them, and whether it is their turn now.
 func _build_combat(container: Container, table: TableSession) -> void:
 	var section := Widgets.section(container, "Combat", ctx.palette)
+	_combat_section = section.get_parent().get_parent() as Control
+	if _combat_section == null:
+		_combat_section = section
 	_combat_body = VBoxContainer.new()
 	_combat_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_combat_body.add_theme_constant_override("separation", Widgets.GAP_ROW)
 	section.add_child(_combat_body)
 	_render_combat(table)
+
+
+func combat_section_control() -> Control:
+	return _combat_section if (_combat_section != null and is_instance_valid(_combat_section)) else null
+
+
+func can_postpone_now() -> bool:
+	if ctx == null or ctx.table == null or ctx.table.active_round == null:
+		return false
+	var fight: ActionRound = ctx.table.active_round
+	if fight.state != ActionRound.STATE_ACTIVE:
+		return false
+	var mine: Dictionary = ctx.table.my_combatant()
+	if mine.is_empty():
+		return false
+	return fight.status_in_phase(String(mine.get("id", "")), fight.phase()) == ActionRound.STATUS_WAITING
+
+
+func can_dodge_now() -> bool:
+	if ctx == null or ctx.table == null or ctx.table.active_round == null:
+		return false
+	if ctx.table.is_dodging():
+		return false
+	var mine: Dictionary = ctx.table.my_combatant()
+	if mine.is_empty() or bool(mine.get("out", false)):
+		return false
+	return ctx.table.active_round.actions_remaining(String(mine.get("id", ""))) > 0
+
+
+func trigger_postpone() -> bool:
+	if not can_postpone_now():
+		return false
+	ctx.table.send_postpone(ctx.table.active_round.phase())
+	_on_round_changed()
+	return true
+
+
+func trigger_dodge() -> void:
+	await _on_dodge_pressed()
+
+
+func trigger_initiate_check() -> void:
+	await _on_initiate_check_pressed()
 
 
 func _render_combat(table: TableSession) -> void:
@@ -330,102 +412,113 @@ func _render_combat(table: TableSession) -> void:
 	heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	heading.custom_minimum_size = Vector2(1, 0)
 
-	if not _inside_encounter:
-		var open := Button.new()
-		open.text = "Open encounter"
-		open.custom_minimum_size.y = 44
-		open.pressed.connect(_open_encounter)
-		_combat_body.add_child(open)
 	var mine: Dictionary = table.my_combatant()
-	if mine.is_empty():
+	var controlled: Array = table.my_combatants()
+	if controlled.is_empty():
 		Widgets.muted_text(_combat_body, "You are not in this fight.", ctx.palette, Widgets.FONT_CAPTION)
 		return
 
-	if bool(mine.get("out", false)):
-		var down := Widgets.text(
-			_combat_body,
-			"You are out of the fight: %s" % String(mine.get("out_reason", "down")),
-			ctx.palette,
-			Widgets.FONT_DETAIL,
-			ctx.palette.warning
-		)
-		down.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		down.custom_minimum_size = Vector2(1, 0)
-		return
-
-	if table.owes_action_check():
+	var awaiting_mine: Array = table.controlled_awaiting_checks()
+	if not awaiting_mine.is_empty():
 		var prompt := Widgets.text(
 			_combat_body,
-			"The GM called for initiative. Roll your action check.",
+			"The GM called for initiative. Roll action checks:",
 			ctx.palette,
 			Widgets.FONT_BODY
 		)
 		prompt.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		prompt.custom_minimum_size = Vector2(1, 0)
 
-		var roll := Button.new()
-		roll.name = "RollActionCheckButton"
-		roll.text = "Roll action check"
-		roll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		roll.custom_minimum_size = Vector2(0, 40)
-		roll.clip_text = true
-		roll.add_theme_stylebox_override("normal", Widgets.flat_style(ctx.palette.surface_soft, ctx.palette.accent, 6))
-		roll.pressed.connect(_on_roll_action_check_pressed)
-		_combat_body.add_child(roll)
+		for entry in awaiting_mine:
+			var cid := String(entry.get("id", ""))
+			var is_comp := String(entry.get("kind", "")) == ActionRound.KIND_COMPANION
+			var comp_id := String(entry.get("companion_id", ""))
+			var roll := Button.new()
+			if not is_comp:
+				roll.name = "RollActionCheckButton"
+				roll.text = "Roll action check"
+			else:
+				roll.text = "Roll action check — %s" % String(entry.get("name", "Companion"))
+			roll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			roll.custom_minimum_size = Vector2(0, 40)
+			roll.clip_text = true
+			roll.add_theme_stylebox_override("normal", Widgets.flat_style(ctx.palette.surface_soft, ctx.palette.accent, 6))
+			if not is_comp:
+				roll.pressed.connect(_on_roll_action_check_pressed)
+			else:
+				roll.pressed.connect(func(): _on_roll_companion_action_check_pressed(cid, comp_id))
+			_combat_body.add_child(roll)
 		return
 
-	# What the roll actually bought them. A player who cannot see which phases
-	# they reached cannot tell a good action check from a bad one.
-	_render_my_phases(fight, mine)
-
-	var my_id := String(mine.get("id", ""))
-	if fight.state == ActionRound.STATE_ACTIVE:
-		var my_status := fight.status_in_phase(my_id, fight.phase())
-		if fight.current_actor().get("id", "") == my_id:
-			var turn := Widgets.text(_combat_body, "It is your turn to act now.", ctx.palette, Widgets.FONT_BODY, ctx.palette.accent)
-			turn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			turn.custom_minimum_size = Vector2(1, 0)
-		elif my_status == ActionRound.STATUS_WAITING:
-			var waiting := Widgets.text(_combat_body, "Waiting to act in %s phase." % fight.phase_name(), ctx.palette, Widgets.FONT_DETAIL)
-			waiting.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			waiting.custom_minimum_size = Vector2(1, 0)
-		elif my_status == ActionRound.STATUS_COMPLETED:
-			var done := Widgets.muted_text(_combat_body, "Action completed in %s phase." % fight.phase_name(), ctx.palette, Widgets.FONT_CAPTION)
-			done.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			done.custom_minimum_size = Vector2(1, 0)
-		elif my_status == ActionRound.STATUS_POSTPONED:
-			var post := Widgets.muted_text(_combat_body, "Action postponed in %s phase." % fight.phase_name(), ctx.palette, Widgets.FONT_CAPTION)
-			post.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			post.custom_minimum_size = Vector2(1, 0)
-
-		if my_status == ActionRound.STATUS_WAITING:
-			var postpone_btn := Button.new()
-			postpone_btn.name = "PostponeActionButton"
-			postpone_btn.text = "Postpone action"
-			postpone_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			postpone_btn.custom_minimum_size = Vector2(0, 38)
-			postpone_btn.pressed.connect(func():
-				table.send_postpone(fight.phase())
-				_on_round_changed()
+	if not mine.is_empty():
+		if bool(mine.get("out", false)):
+			var down := Widgets.text(
+				_combat_body,
+				"You are out of the fight: %s" % String(mine.get("out_reason", "down")),
+				ctx.palette,
+				Widgets.FONT_DETAIL,
+				ctx.palette.warning
 			)
-			_combat_body.add_child(postpone_btn)
-	elif table.acting_now():
-		var turn := Widgets.text(_combat_body, "It is your turn now.", ctx.palette, Widgets.FONT_BODY, ctx.palette.accent)
-		turn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		turn.custom_minimum_size = Vector2(1, 0)
+			down.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			down.custom_minimum_size = Vector2(1, 0)
+		else:
+			# What the roll actually bought them. A player who cannot see which phases
+			# they reached cannot tell a good action check from a bad one.
+			_render_my_phases(fight, mine)
 
-	_render_dodge(table, fight, mine)
+			var my_id := String(mine.get("id", ""))
+			if fight.state == ActionRound.STATE_ACTIVE:
+				var my_status := fight.status_in_phase(my_id, fight.phase())
+				if fight.current_actor().get("id", "") == my_id:
+					var turn := Widgets.text(_combat_body, "It is your turn to act now.", ctx.palette, Widgets.FONT_BODY, ctx.palette.accent)
+					turn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+					turn.custom_minimum_size = Vector2(1, 0)
+					var guide_btn := Button.new()
+					guide_btn.name = "CombatPlayTurnButton"
+					guide_btn.text = "Play Turn — Choose Action"
+					guide_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					guide_btn.custom_minimum_size = Vector2(0, 40)
+					guide_btn.clip_text = true
+					Widgets.apply_button_style(guide_btn, ctx.palette.surface_soft, ctx.palette.accent, 6)
+					guide_btn.add_theme_color_override("font_color", ctx.palette.accent)
+					guide_btn.pressed.connect(func(): turn_guide_requested.emit())
+					_combat_body.add_child(guide_btn)
+				elif my_status == ActionRound.STATUS_WAITING:
+					var waiting := Widgets.text(_combat_body, "Waiting to act in %s phase." % fight.phase_name(), ctx.palette, Widgets.FONT_DETAIL)
+					waiting.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+					waiting.custom_minimum_size = Vector2(1, 0)
+				elif my_status == ActionRound.STATUS_COMPLETED:
+					var done := Widgets.muted_text(_combat_body, "Action completed in %s phase." % fight.phase_name(), ctx.palette, Widgets.FONT_CAPTION)
+					done.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+					done.custom_minimum_size = Vector2(1, 0)
+				elif my_status == ActionRound.STATUS_POSTPONED:
+					var post := Widgets.muted_text(_combat_body, "Action postponed in %s phase." % fight.phase_name(), ctx.palette, Widgets.FONT_CAPTION)
+					post.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+					post.custom_minimum_size = Vector2(1, 0)
 
+				if my_status == ActionRound.STATUS_WAITING:
+					var postpone_btn := Button.new()
+					postpone_btn.name = "PostponeActionButton"
+					postpone_btn.text = "Postpone action"
+					postpone_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+					postpone_btn.custom_minimum_size = Vector2(0, 38)
+					postpone_btn.pressed.connect(func():
+						table.send_postpone(fight.phase())
+						_on_round_changed()
+					)
+					_combat_body.add_child(postpone_btn)
+			elif table.acting_now():
+				var turn := Widgets.text(_combat_body, "It is your turn now.", ctx.palette, Widgets.FONT_BODY, ctx.palette.accent)
+				turn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				turn.custom_minimum_size = Vector2(1, 0)
 
-	var order: Array = []
-	for entry in fight.acting_now():
-		order.append(String(entry.get("name", "character")))
-	if not order.is_empty():
-		var line := Widgets.muted_text(
-			_combat_body, "This phase: " + " . ".join(order), ctx.palette, Widgets.FONT_CAPTION
-		)
-		line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		line.custom_minimum_size = Vector2(1, 0)
+			_render_dodge(table, fight, mine)
+
+	# Companion combat controls for any player-owned companions in this fight
+	for entry in controlled:
+		if String(entry.get("kind", "")) != ActionRound.KIND_COMPANION:
+			continue
+		_render_companion_turn_card(fight, entry)
 
 
 ## Attacks waiting on this device, and the button that resolves one.
@@ -669,11 +762,16 @@ func _on_dodge_pressed() -> void:
 	if skill.is_empty():
 		return
 	var check := SkillCheck.call_for(ctx.rules.skill_label(skill), 0, "Dodging", SKILL_DODGE)
-	var rolled = await ctx.checks.run_called(check, ctx.doc, skill)
-	if not is_instance_valid(self) or rolled == null:
-		return
-	ctx.table.send_dodge(rolled)
-	_on_round_changed()
+	var sent := [false]
+	var commit := func(resolved: SkillCheck):
+		if sent[0] or not is_instance_valid(self) or ctx == null or ctx.table == null:
+			return
+		sent[0] = true
+		ctx.table.send_dodge(resolved)
+		_on_round_changed()
+	var rolled = await ctx.checks.run_called(check, ctx.doc, skill, commit)
+	if not sent[0] and is_instance_valid(self) and rolled != null:
+		commit.call(rolled)
 
 
 ## Which phases this player acts in.
@@ -708,7 +806,6 @@ func _render_my_phases(fight: ActionRound, mine: Dictionary) -> void:
 
 
 func _on_round_changed() -> void:
-	encounter_changed.emit()
 	if ctx != null and ctx.table != null:
 		_render_combat(ctx.table)
 
@@ -725,11 +822,84 @@ func _on_roll_action_check_pressed() -> void:
 	if ctx == null or ctx.table == null or ctx.checks == null:
 		return
 	var round_id := ctx.table.active_round.round_id if ctx.table.active_round != null else ""
-	var rolled = await ctx.checks.run_action_check(ctx.doc)
-	if not is_instance_valid(self) or rolled == null:
+	var sent := [false]
+	var commit := func(resolved: SkillCheck):
+		if sent[0] or not is_instance_valid(self) or ctx == null or ctx.table == null:
+			return
+		sent[0] = true
+		ctx.table.send_action_check(resolved, round_id)
+		_on_round_changed()
+	var rolled = await ctx.checks.run_action_check(ctx.doc, commit)
+	if not sent[0] and is_instance_valid(self) and rolled != null:
+		commit.call(rolled)
+
+
+func _on_roll_companion_action_check_pressed(combatant_id: String, companion_id: String) -> void:
+	if ctx == null or ctx.table == null or ctx.checks == null or ctx.doc == null or ctx.rules == null:
 		return
-	ctx.table.send_action_check(rolled, round_id)
-	_on_round_changed()
+	var comp: Dictionary = ctx.rules.companions.find_companion(ctx.doc.raw(), companion_id)
+	if comp.is_empty():
+		return
+	var round_id := ctx.table.active_round.round_id if ctx.table.active_round != null else ""
+	var sent := [false]
+	var commit := func(resolved: SkillCheck):
+		if sent[0] or not is_instance_valid(self) or ctx == null or ctx.table == null:
+			return
+		sent[0] = true
+		ctx.table.send_action_check(resolved, round_id, combatant_id)
+		_on_round_changed()
+	var rolled = await ctx.checks.run_companion_action_check(ctx.doc, comp.duplicate(true), commit)
+	if not sent[0] and is_instance_valid(self) and rolled != null:
+		commit.call(rolled)
+
+
+func _render_companion_turn_card(fight: ActionRound, entry: Dictionary) -> void:
+	if ctx == null or ctx.doc == null or ctx.rules == null:
+		return
+	var cid := String(entry.get("id", ""))
+	var comp_id := String(entry.get("companion_id", ""))
+	var cname := String(entry.get("name", "Companion"))
+	var comp: Dictionary = ctx.rules.companions.find_companion(ctx.doc.raw(), comp_id)
+	var is_active_turn: bool = fight.state == ActionRound.STATE_ACTIVE and String(fight.current_actor().get("id", "")) == cid
+
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.add_theme_stylebox_override("panel", Widgets.flat_style(ctx.palette.surface_soft, ctx.palette.accent if is_active_turn else ctx.palette.border, 6, true))
+	_combat_body.add_child(card)
+
+	var margin := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 8)
+	card.add_child(margin)
+
+	var vbox := VBoxContainer.new()
+	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vbox.add_theme_constant_override("separation", Widgets.GAP_TIGHT)
+	margin.add_child(vbox)
+
+	var status_str := "%s — %s" % [cname, "ACTING NOW!" if is_active_turn else ("Out" if bool(entry.get("out", false)) else ("Degree: %s" % String(entry.get("degree", "Waiting"))))]
+	var lbl := Widgets.text(vbox, status_str, ctx.palette, Widgets.FONT_DETAIL, ctx.palette.accent if is_active_turn else ctx.palette.text)
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.custom_minimum_size = Vector2(1, 0)
+
+	if not comp.is_empty() and not bool(entry.get("out", false)) and ctx.checks != null:
+		var attacks: Array = comp.get("attacks", [])
+		for i in attacks.size():
+			var atk: Dictionary = attacks[i]
+			var idx := i
+			var btn := Button.new()
+			btn.text = "Roll %s (%d/%d/%d • %s)" % [
+				String(atk.get("name", "Attack")),
+				AlternityNum.as_int(atk.get("ordinary", 0)),
+				AlternityNum.as_int(atk.get("good", 0)),
+				AlternityNum.as_int(atk.get("amazing", 0)),
+				String(atk.get("damage", "")),
+			]
+			btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			btn.custom_minimum_size = Vector2(1, 36)
+			btn.clip_text = true
+			btn.pressed.connect(func(): ctx.checks.run_companion_attack(ctx.doc, comp.duplicate(true), idx))
+			vbox.add_child(btn)
 
 
 func _build_chat(container: Container, table: TableSession) -> void:
@@ -828,8 +998,106 @@ func _on_table_changed() -> void:
 	# message box every time anybody at the table said anything.
 	_render_feed(ctx.table)
 	_render_roster()
+	_render_known_npcs()
 	_render_called_checks(ctx.table)
 	_update_status_view(ctx.table)
+
+
+func _render_known_npcs() -> void:
+	if _known_npcs_body == null or not is_instance_valid(_known_npcs_body):
+		return
+	for child in _known_npcs_body.get_children():
+		_known_npcs_body.remove_child(child)
+		child.queue_free()
+	if ctx == null or ctx.table == null or ctx.table.transport == null:
+		return
+	var known: Array = ctx.table.transport.known_npcs()
+	if known.is_empty():
+		var empty_lbl := Widgets.muted_text(
+			_known_npcs_body,
+			"No known NPCs shared by the GM yet.",
+			ctx.palette,
+			Widgets.FONT_CAPTION
+		)
+		empty_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		empty_lbl.custom_minimum_size = Vector2(1, 0)
+		layout_changed.emit()
+		return
+
+	var grid := GridContainer.new()
+	grid.columns = 2 if ctx.is_wide_layout else 1
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", Widgets.GAP_ROW)
+	grid.add_theme_constant_override("v_separation", Widgets.GAP_ROW)
+	_known_npcs_body.add_child(grid)
+
+	for entry in known:
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var npc_id := String(entry.get("npc_id", ""))
+		var npc_name := String(entry.get("name", "NPC")).strip_edges()
+		var portrait_b64 := String(entry.get("portrait", ""))
+		var notes_text := String(entry.get("notes", "")).strip_edges()
+
+		var panel := PanelContainer.new()
+		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		panel.add_theme_stylebox_override("panel", Widgets.flat_style(ctx.palette.surface_soft, ctx.palette.border, 8))
+		grid.add_child(panel)
+
+		var margin := MarginContainer.new()
+		for side in ["left", "right", "top", "bottom"]:
+			margin.add_theme_constant_override("margin_" + side, Widgets.GAP_ROW)
+		panel.add_child(margin)
+
+		var row := HBoxContainer.new()
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_theme_constant_override("separation", Widgets.GAP_ROW)
+		margin.add_child(row)
+
+		PortraitView.add_to(row, portrait_b64, npc_name, ctx.palette, 44)
+
+		var info_col := VBoxContainer.new()
+		info_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		info_col.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		info_col.add_theme_constant_override("separation", 2)
+		row.add_child(info_col)
+
+		var open_btn := Button.new()
+		open_btn.name = "KnownNpcButton_" + npc_id
+		open_btn.text = npc_name
+		open_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		open_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		open_btn.custom_minimum_size = Vector2(1, 36)
+		open_btn.clip_text = true
+		open_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		open_btn.add_theme_color_override("font_color", ctx.palette.accent)
+		Widgets.apply_button_style(open_btn, ctx.palette.surface, ctx.palette.border, 6)
+		open_btn.pressed.connect(_open_known_npc.bind(entry.duplicate(true)))
+		info_col.add_child(open_btn)
+
+		var preview_text := notes_text.replace("\n", " ") if not notes_text.is_empty() else "Tap to view details"
+		var preview := Label.new()
+		preview.text = preview_text
+		preview.autowrap_mode = TextServer.AUTOWRAP_OFF
+		preview.clip_text = true
+		preview.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		preview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		preview.custom_minimum_size = Vector2(1, 0)
+		preview.add_theme_color_override("font_color", ctx.palette.muted)
+		preview.add_theme_font_size_override("font_size", Widgets.FONT_CAPTION)
+		info_col.add_child(preview)
+	layout_changed.emit()
+
+
+func _open_known_npc(entry: Dictionary) -> void:
+	if ctx == null or ctx.router == null:
+		return
+	await ctx.router.push(KNOWN_NPC_DETAIL_ROUTE, {
+		"palette": ctx.palette,
+		"name": String(entry.get("name", "NPC")),
+		"portrait": String(entry.get("portrait", "")),
+		"notes": String(entry.get("notes", "")),
+	})
 
 
 func _render_roster() -> void:
@@ -844,43 +1112,27 @@ func _render_roster() -> void:
 	var my_id: String = ctx.table.transport.local_player_id()
 	var can_cast_fx := not _ally_fx_entries().is_empty()
 	var party: Array = []
-	var npcs: Array = []
 	for seat in ctx.table.transport.table_seats():
-		if typeof(seat) != TYPE_DICTIONARY or bool(seat.get("is_gm", false)):
+		if typeof(seat) != TYPE_DICTIONARY or bool(seat.get("is_gm", false)) or bool(seat.get("is_npc", false)):
 			continue
 		var hero := String(seat.get("character_name", "")).strip_edges()
 		if hero.is_empty():
 			continue
-		if bool(seat.get("is_npc", false)):
-			npcs.append(seat)
-		else:
-			party.append(seat)
+		party.append(seat)
 
-	if party.is_empty() and npcs.is_empty():
+	if party.is_empty():
 		Widgets.muted_text(_roster_body, "No characters at the table yet.", ctx.palette, Widgets.FONT_CAPTION)
 		layout_changed.emit()
 		return
 
-	if not party.is_empty():
-		var party_grid := GridContainer.new()
-		party_grid.columns = 2 if ctx.is_wide_layout else 1
-		party_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		party_grid.add_theme_constant_override("h_separation", Widgets.GAP_ROW)
-		party_grid.add_theme_constant_override("v_separation", Widgets.GAP_ROW)
-		_roster_body.add_child(party_grid)
-		for seat in party:
-			_build_roster_member_card(party_grid, seat, can_cast_fx, my_id)
-
-	if not npcs.is_empty():
-		Widgets.subheading(_roster_body, "In combat", ctx.palette)
-		var npc_grid := GridContainer.new()
-		npc_grid.columns = 2 if ctx.is_wide_layout else 1
-		npc_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		npc_grid.add_theme_constant_override("h_separation", Widgets.GAP_ROW)
-		npc_grid.add_theme_constant_override("v_separation", Widgets.GAP_ROW)
-		_roster_body.add_child(npc_grid)
-		for seat in npcs:
-			_build_roster_member_card(npc_grid, seat, can_cast_fx, my_id)
+	var party_grid := GridContainer.new()
+	party_grid.columns = 2 if ctx.is_wide_layout else 1
+	party_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	party_grid.add_theme_constant_override("h_separation", Widgets.GAP_ROW)
+	party_grid.add_theme_constant_override("v_separation", Widgets.GAP_ROW)
+	_roster_body.add_child(party_grid)
+	for seat in party:
+		_build_roster_member_card(party_grid, seat, can_cast_fx, my_id)
 
 	layout_changed.emit()
 
@@ -987,6 +1239,46 @@ func _build_roster_member_card(
 	if pills.get_child_count() > 0:
 		box.add_child(pills)
 
+	if not is_npc:
+		var dur_val: Variant = seat.get("durability", {})
+		if typeof(dur_val) == TYPE_DICTIONARY and not (dur_val as Dictionary).is_empty():
+			var dur: Dictionary = dur_val
+			var has_any_max := (
+				AlternityNum.as_int(dur.get("max_stun", 0)) > 0
+				or AlternityNum.as_int(dur.get("max_wound", 0)) > 0
+				or AlternityNum.as_int(dur.get("max_mortal", 0)) > 0
+				or AlternityNum.as_int(dur.get("max_fatigue", 0)) > 0
+			)
+			if has_any_max:
+				var tracks := GridContainer.new()
+				tracks.columns = 2
+				tracks.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				tracks.add_theme_constant_override("h_separation", Widgets.GAP_SECTION)
+				tracks.add_theme_constant_override("v_separation", Widgets.GAP_TIGHT)
+				box.add_child(tracks)
+				for spec in [
+					["Stun", "stun", false],
+					["Wound", "wound", false],
+					["Mortal", "mortal", true],
+					["Fatigue", "fatigue", false],
+				]:
+					var label_text := String(spec[0])
+					var key := String(spec[1])
+					var always_warn_nonzero := bool(spec[2])
+					var marked := AlternityNum.as_int(dur.get(key, 0))
+					var maximum := AlternityNum.as_int(dur.get("max_" + key, 0))
+					var temp_left := AlternityNum.as_int(dur.get("temp_" + key, 0))
+					var suffix := " (+%d)" % temp_left if temp_left > 0 else ""
+					var warn := (marked > 0) if always_warn_nonzero else (maximum > 0 and marked * 2 >= maximum)
+					Widgets.mini_bar(tracks, label_text, marked, maximum, ctx.palette, warn, suffix)
+		var fx_val: Variant = seat.get("fx_energy", {})
+		if typeof(fx_val) == TYPE_DICTIONARY and not (fx_val as Dictionary).is_empty():
+			var fx_info: Dictionary = fx_val
+			var fx_spendable := AlternityNum.as_int(fx_info.get("spendable", 0))
+			if fx_spendable > 0:
+				var fx_used := AlternityNum.as_int(fx_info.get("used", 0))
+				Widgets.mini_bar(box, "FX Energy", fx_used, fx_spendable, ctx.palette, fx_used >= fx_spendable)
+
 	if can_cast_fx:
 		var cast := _small_button("Cast on " + hero, _cast_on.bind(id))
 		cast.name = "CastOn_" + id
@@ -1050,6 +1342,34 @@ func _on_perk_flaw_applied(kind: String, option_name: String, reason: String) ->
 	refresh(true)
 
 
+func _on_damage_changed_by_table(source: String, summary: String) -> void:
+	var detail := summary if not summary.is_empty() else "Durability updated"
+	if source == "gm":
+		_last_award = "The GM updated your durability: %s." % detail
+	else:
+		_last_award = "The GM approved your durability change: %s." % detail
+	refresh(true)
+
+
+func _on_durability_request_rejected(summary: String) -> void:
+	_last_award = "The GM rejected your durability change." if summary.is_empty() else "The GM rejected your durability change (%s)." % summary
+	refresh(true)
+
+
+func _on_fx_energy_changed_by_table(source: String, summary: String) -> void:
+	var detail := summary if not summary.is_empty() else "FX energy updated"
+	if source == "gm":
+		_last_award = "The GM updated your FX energy: %s." % detail
+	else:
+		_last_award = "The GM approved your FX energy change: %s." % detail
+	refresh(true)
+
+
+func _on_fx_energy_request_rejected(summary: String) -> void:
+	_last_award = "The GM rejected your FX energy change." if summary.is_empty() else "The GM rejected your FX energy change (%s)." % summary
+	refresh(true)
+
+
 ## The GM ended the scene and this hero's stun cleared.
 ##
 ## Worth saying out loud: a damage track emptying itself while somebody is
@@ -1088,20 +1408,3 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed(&"table_chat") and _chat_field != null:
 		_chat_field.grab_focus()
 		get_viewport().set_input_as_handled()
-
-
-func _open_encounter() -> void:
-	await ctx.router.push(preload("res://scenes/ui/routes/encounter_route.tscn"), {"palette": ctx.palette, "controller": self})
-
-
-func encounter_round() -> ActionRound:
-	return ctx.table.active_round if ctx != null and ctx.table != null else null
-
-
-func encounter_controls(container: VBoxContainer) -> void:
-	var original := _combat_body
-	_combat_body = container
-	_inside_encounter = true
-	_render_combat(ctx.table)
-	_inside_encounter = false
-	_combat_body = original

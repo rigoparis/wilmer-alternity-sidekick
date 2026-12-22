@@ -51,6 +51,8 @@ static func of_doc(doc: CharacterDoc) -> Dictionary:
 		species_name = String(species.get("name", ""))
 		profession_name = String(profession.get("name", ""))
 	var active_fx: Array = active_fx_names(raw)
+	var durability_summary := durability_summary_of(raw, doc._rules)
+	var fx_energy_summary := fx_energy_summary_of(raw, doc._rules)
 	return {
 		"format_version": FORMAT_VERSION,
 		"hero_name": doc.get_hero_name(),
@@ -60,6 +62,8 @@ static func of_doc(doc: CharacterDoc) -> Dictionary:
 		"condition": condition,
 		"injured": injured,
 		"active_fx": active_fx,
+		"durability_summary": durability_summary,
+		"fx_energy_summary": fx_energy_summary,
 		# The whole character. Everything the GM's roster shows is derived from
 		# this through the rules engine rather than shipped beside it, so the two
 		# devices cannot disagree about a number. Use to_dict() so transient
@@ -68,6 +72,108 @@ static func of_doc(doc: CharacterDoc) -> Dictionary:
 		"source_file": doc.source_file,
 		"taken_at": int(Time.get_unix_time_from_system()),
 	}
+
+
+## Compact durability readout for party roster cards (current/max per track plus
+## remaining temporary boxes). Never exposes raw skills, equipment, or sheet data.
+static func durability_summary_of(raw: Dictionary, rules = null) -> Dictionary:
+	if raw.is_empty():
+		return {}
+	var damage: Dictionary = raw.get("damage", {}) if typeof(raw.get("damage")) == TYPE_DICTIONARY else {}
+	var temp_dur: Dictionary = raw.get("temporary_durability", {}) if typeof(raw.get("temporary_durability")) == TYPE_DICTIONARY else {}
+	var dur: Dictionary = rules.durability(raw) if rules != null else {}
+	return {
+		"stun": AlternityNum.as_int(damage.get("stun", 0)),
+		"max_stun": AlternityNum.as_int(dur.get("stun", 0)),
+		"wound": AlternityNum.as_int(damage.get("wound", 0)),
+		"max_wound": AlternityNum.as_int(dur.get("wound", 0)),
+		"mortal": AlternityNum.as_int(damage.get("mortal", 0)),
+		"max_mortal": AlternityNum.as_int(dur.get("mortal", 0)),
+		"fatigue": AlternityNum.as_int(damage.get("fatigue", 0)),
+		"max_fatigue": AlternityNum.as_int(dur.get("fatigue", 0)),
+		"temp_stun": maxi(0, AlternityNum.as_int(temp_dur.get("max_stun", 0)) - AlternityNum.as_int(temp_dur.get("stun", 0))),
+		"temp_wound": maxi(0, AlternityNum.as_int(temp_dur.get("max_wound", 0)) - AlternityNum.as_int(temp_dur.get("wound", 0))),
+		"temp_mortal": maxi(0, AlternityNum.as_int(temp_dur.get("max_mortal", 0)) - AlternityNum.as_int(temp_dur.get("mortal", 0))),
+		"temp_fatigue": maxi(0, AlternityNum.as_int(temp_dur.get("max_fatigue", 0)) - AlternityNum.as_int(temp_dur.get("fatigue", 0))),
+	}
+
+
+## Apply a settled durability update to a stored snapshot copy so the GM roster
+## and public party view stay immediately consistent while the player's device
+## absorbs the event into its authoritative character file.
+static func with_updated_damage(
+	snapshot: Dictionary,
+	damage: Dictionary,
+	temp_durability: Dictionary,
+	rules = null
+) -> Dictionary:
+	if not is_usable(snapshot):
+		return snapshot
+	var updated := snapshot.duplicate(true)
+	var character: Dictionary = updated.get("character", {})
+	var clean_damage: Dictionary = {}
+	var existing_damage: Dictionary = character.get("damage", {}) if typeof(character.get("damage")) == TYPE_DICTIONARY else {}
+	for track in ["stun", "wound", "mortal", "fatigue"]:
+		clean_damage[track] = maxi(0, AlternityNum.as_int(damage.get(track, existing_damage.get(track, 0))))
+	character["damage"] = clean_damage
+	if temp_durability.is_empty():
+		character.erase("temporary_durability")
+	else:
+		character["temporary_durability"] = temp_durability.duplicate(true)
+	if rules != null:
+		rules.clamp_trackers(character)
+		updated["condition"] = String(rules.combat.condition_of(character))
+	else:
+		var m := AlternityNum.as_int(character.get("damage", {}).get("mortal", 0))
+		updated["condition"] = "Dying" if m > 0 else "Unhurt"
+	var final_damage: Dictionary = character.get("damage", {})
+	updated["injured"] = (
+		AlternityNum.as_int(final_damage.get("stun", 0)) > 0
+		or AlternityNum.as_int(final_damage.get("wound", 0)) > 0
+		or AlternityNum.as_int(final_damage.get("mortal", 0)) > 0
+		or AlternityNum.as_int(final_damage.get("fatigue", 0)) > 0
+	)
+	updated["active_fx"] = active_fx_names(character)
+	updated["durability_summary"] = durability_summary_of(character, rules)
+	updated["character"] = character
+	updated["taken_at"] = int(Time.get_unix_time_from_system())
+	return updated
+
+
+## Compact FX energy readout for party roster cards and GM roster.
+static func fx_energy_summary_of(raw: Dictionary, rules = null) -> Dictionary:
+	if raw.is_empty() or rules == null or rules.fx == null:
+		return {}
+	if not rules.fx.is_fx_active(raw):
+		return {}
+	var pool: Dictionary = rules.fx.fx_energy(raw.duplicate(true))
+	var spendable := AlternityNum.as_int(pool.get("spendable", 0))
+	if spendable <= 0:
+		return {}
+	return {
+		"used": AlternityNum.as_int(pool.get("used", 0)),
+		"spendable": spendable,
+		"max": AlternityNum.as_int(pool.get("max", spendable)),
+		"reserved": AlternityNum.as_int(pool.get("reserved", 0)),
+	}
+
+
+## Apply a settled FX energy update to a stored snapshot copy.
+static func with_updated_fx_energy(snapshot: Dictionary, energy_used: int, rules = null) -> Dictionary:
+	if not is_usable(snapshot):
+		return snapshot
+	var updated := snapshot.duplicate(true)
+	var character: Dictionary = updated.get("character", {})
+	if rules != null and rules.fx != null:
+		rules.fx.set_energy_used(character, energy_used)
+	else:
+		var fx_data: Dictionary = character.get("fx", {}) if typeof(character.get("fx")) == TYPE_DICTIONARY else {}
+		fx_data["energy_used"] = maxi(0, energy_used)
+		character["fx"] = fx_data
+	updated["fx_energy_summary"] = fx_energy_summary_of(character, rules)
+	updated["character"] = character
+	updated["taken_at"] = int(Time.get_unix_time_from_system())
+	return updated
 
 
 ## Visible active FX/buff names on a character (e.g. Fortitude).

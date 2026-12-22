@@ -41,7 +41,10 @@
 
 			}
 		},
+		"fx_awareness_type": "",
 		"fx_campaign_scale": "heroic",
+		"fx_mastery_skill": "",
+		"fx_resistance_type": "",
 		"heightened_ability_stat": "",
 		"hero_name": "Mutant Bruiser",
 		"last_resorts_rebought": 0.0,
@@ -107,7 +110,9 @@
 		"supplements": {
 			"beyond_science": true,
 			"dataware": false
-		}
+		},
+		"track_attempt_failures": 0,
+		"track_terrains": []
 	},
 	"summary": {
 		"ability_target": 60,
@@ -193,6 +198,7 @@
 					"name": "Unarmed",
 					"range": "Personal",
 					"score": "6/3/1",
+					"skill_id": 15,
 					"type": "LI/O"
 				},
 				{

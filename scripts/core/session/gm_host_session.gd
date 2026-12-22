@@ -16,6 +16,7 @@ signal event_processed(event: Dictionary, roster_dirty: bool)
 signal character_received(player_id: String, snapshot: Dictionary)
 signal check_requested(player_id: String, data: Dictionary)
 signal check_dismissed(player_id: String, check_id: String)
+signal durability_change_requested(player_id: String, request: Dictionary)
 signal action_check_received(player_id: String, result: Dictionary)
 signal attack_resolved(player_id: String, data: Dictionary)
 signal defence_declared(player_id: String, defence: Dictionary)
@@ -241,6 +242,11 @@ func send_ruling(check_dict: Dictionary, recipient_player_id: String, require_ho
 	_transport.send_ruling(check_dict, recipient_player_id)
 
 
+func send_durability_ruling(ruling: Dictionary, recipient_player_id: String) -> void:
+	if _hosting and _transport != null:
+		_transport.send_durability_ruling(ruling, recipient_player_id)
+
+
 func send_attack(attack_dict: Dictionary, target_player_id: String) -> void:
 	if _hosting and _transport != null:
 		_transport.send_attack(attack_dict, target_player_id)
@@ -342,6 +348,7 @@ func _connect_transport(t: EnetTransport) -> void:
 	t.character_received.connect(_on_character_received)
 	t.check_requested.connect(_on_check_requested)
 	t.check_dismissed.connect(_on_check_dismissed)
+	t.durability_change_requested.connect(_on_durability_change_requested)
 	t.action_check_received.connect(_on_action_check_received)
 	t.attack_resolved.connect(_on_attack_resolved)
 	t.defence_declared.connect(_on_defence_declared)
@@ -358,6 +365,7 @@ func _disconnect_transport(t: EnetTransport) -> void:
 		[t.character_received, _on_character_received],
 		[t.check_requested, _on_check_requested],
 		[t.check_dismissed, _on_check_dismissed],
+		[t.durability_change_requested, _on_durability_change_requested],
 		[t.action_check_received, _on_action_check_received],
 		[t.attack_resolved, _on_attack_resolved],
 		[t.defence_declared, _on_defence_declared],
@@ -401,6 +409,10 @@ func _on_check_dismissed(player_id: String, check_id: String) -> void:
 	if store != null and session != null:
 		store.save(session)
 	check_dismissed.emit(player_id, check_id)
+
+
+func _on_durability_change_requested(player_id: String, request: Dictionary) -> void:
+	durability_change_requested.emit(player_id, request)
 
 
 func _on_action_check_received(player_id: String, result: Dictionary) -> void:

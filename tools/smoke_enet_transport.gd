@@ -387,7 +387,8 @@ func _test_the_round_travels() -> void:
 
 	var received = Round.from_dict(seen[0])
 	check_eq(received.round_id, fight.round_id, "as the same round")
-	check_eq(received.combatants.size(), 2, "with everyone in it")
+	check_eq(received.combatants.size(), 1, "scoped to the player's own combatant (hiding NPCs and initiative order)")
+	check_false(received.has_combatant("gm-thug"), "NPC combatant is not leaked to players in round updates")
 	check_true(received.awaiting_checks().has(player_id), "and knows it is waiting on this player")
 
 	# The answer comes back, and the host is told whose it is by the socket

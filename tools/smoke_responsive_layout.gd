@@ -262,6 +262,16 @@ func _route_specs(doc) -> Array:
 		{"name": "FX casting", "scene": load("res://scenes/ui/routes/fx_cast_route.tscn"), "props": {
 			"palette": palette, "rules": rules, "character": raw, "skill": rules.fx.get_specialty_skill("Fortitude"),
 			"targets": [{"id": "p1", "name": "An exceptionally long character name for a recipient"}]}},
+		{"name": "FX casting (Animate dead)", "scene": load("res://scenes/ui/routes/fx_cast_route.tscn"), "props": {
+			"palette": palette, "rules": rules, "character": raw, "skill": rules.fx.get_specialty_skill("Animate dead"),
+			"targets": []}},
+		{"name": "companion add", "scene": load("res://scenes/ui/routes/companion_add_route.tscn"), "props": {
+			"palette": palette, "rules": rules, "character": raw, "source_skill": "Animate dead", "duration": "1 week",
+			"title": "Add Animate dead Companion", "subtitle": "Good success — Duration: 1 week (Beyond Science, p. 32)."}},
+		{"name": "necromancy backfire", "scene": load("res://scenes/ui/routes/necromancy_backfire_route.tscn"), "props": {
+			"palette": palette, "stacks": {"obsessed": 1}}},
+		{"name": "life battery", "scene": load("res://scenes/ui/routes/life_battery_route.tscn"), "props": {
+			"palette": palette, "mode": "add", "batteries": []}},
 		{"name": "theme", "scene": load("res://scenes/ui/routes/theme_route.tscn"), "props": {
 			"palette": palette, "service": _shell.get_node_or_null("/root/ThemeService")}},
 		{"name": "skill detail", "scene": load("res://scenes/ui/routes/skill_detail_route.tscn"), "props": {
@@ -284,10 +294,57 @@ func _route_specs(doc) -> Array:
 		{"name": "check step", "scene": load("res://scenes/ui/routes/check_step_route.tscn"), "props": {
 			"palette": palette, "rules": rules, "note": "Wet rock, and in the dark.",
 			"title": "Athletics", "confirm_text": "Roll", "check": check, "recipients": [{"id": "p1", "name": "A very long character name for a recipient"}]}},
+		{"name": "check step (GM track)", "scene": load("res://scenes/ui/routes/check_step_route.tscn"), "props": {
+			"palette": palette, "rules": rules, "title": "How hard is it?", "confirm_text": "Send",
+			"hero_terrains": ["Forest", "Urban / City"],
+			"check": {"skill_id": AlternityRulesTrack.SKILL_TRACK, "skill_label": "Track: Follow Trail (Moderate)", "ordinary": 13, "good": 6, "amazing": 3, "player_step": 1, "check_context": {"mode": "follow", "prior_failures": 2}}}},
+		{"name": "check step (GM throw)", "scene": load("res://scenes/ui/routes/check_step_route.tscn"), "props": {
+			"palette": palette, "rules": rules, "title": "How hard is it?", "confirm_text": "Send",
+			"check": {"skill_id": AlternityRulesCombat.SKILL_THROW, "skill_label": "Throw: Grenade, frag. (Medium 18m)", "ordinary": 14, "good": 7, "amazing": 3, "player_step": 1, "check_context": {"object_name": "Grenade, frag.", "category": "designed", "max_heavy_kg": 6}}}},
+		{"name": "track terrains", "scene": load("res://scenes/ui/routes/track_terrains_route.tscn"), "props": {
+			"palette": palette, "slots": 3, "terrains": ["Forest", "Urban / City"]}},
+		{"name": "track setup", "scene": load("res://scenes/ui/routes/track_setup_route.tscn"), "props": {
+			"palette": palette, "rules": rules, "character": doc.raw()}},
+		{"name": "track result", "scene": load("res://scenes/ui/routes/track_result_route.tscn"), "props": {
+			"palette": palette, "rules": rules, "degree": "Good",
+			"track_plan": {"mode": "follow", "pace": "moderate", "physical_movement": true, "terrain": "Forest", "time_unit": "hours", "prior_failures": 1}}},
 		{"name": "check waiting", "scene": load("res://scenes/ui/routes/check_waiting_route.tscn"), "props": {
 			"palette": palette, "title": "Waiting on the table", "check": check}},
 		{"name": "combat attack", "scene": load("res://scenes/ui/routes/combat_attack_route.tscn"), "props": {
-			"palette": palette, "rules": rules, "target_id": "p2", "target_name": "Sela Anwar"}},
+			"palette": palette, "rules": rules, "target_id": "p2", "target_name": "Sela Anwar",
+			"player_targets": [{"id": "p2", "name": "Sela Anwar", "subtitle": "In combat"}],
+			"npc_targets": [{"id": npc_id, "name": "Guard", "subtitle": "In combat"}]}},
+		{"name": "target pick", "scene": load("res://scenes/ui/routes/target_pick_route.tscn"), "props": {
+			"palette": palette, "title": "Attack with 9mm Pistol", "subtitle": "Choose target (Players or NPCs)",
+			"player_targets": [{"id": "p1", "name": "Sela Anwar", "subtitle": "Rodri"}],
+			"npc_targets": [{"id": npc_id, "name": "Attorney Vale", "subtitle": "Known NPC"}],
+			"allow_unnamed_npc": true}},
+		{"name": "known npc note", "scene": load("res://scenes/ui/routes/known_npc_note_route.tscn"), "props": {
+			"palette": palette, "npc_name": "Attorney Vale", "portrait": "",
+			"text": "Party's defense lawyer on Plutarco 7. Met them after the docking bay incident."}},
+		{"name": "known npc detail", "scene": load("res://scenes/ui/routes/known_npc_detail_route.tscn"), "props": {
+			"palette": palette, "name": "Attorney Vale", "portrait": "",
+			"notes": "Party's defense lawyer on Plutarco 7. Met them after the docking bay incident and helped clear the crew's salvage permits."}},
+		{"name": "throw setup", "scene": load("res://scenes/ui/routes/throw_setup_route.tscn"), "props": {
+			"palette": palette, "rules": rules, "character": doc.raw(),
+			"player_targets": [{"id": "p1", "name": "Sela Anwar", "subtitle": "Rodri"}],
+			"npc_targets": [{"id": npc_id, "name": "Attorney Vale", "subtitle": "Known NPC"}]}},
+		{"name": "throw result", "scene": load("res://scenes/ui/routes/throw_result_route.tscn"), "props": {
+			"palette": palette, "rules": rules, "degree": "Failure",
+			"throw_plan": {
+				"object_name": "Grenade, frag.",
+				"band": "medium",
+				"distance_m": 16,
+				"is_area": true,
+				"target_name": "Point on ground",
+				"damage": "d4w/d4+2w/d6+2w",
+				"damage_type": "HI/G",
+			}}},
+		{"name": "turn guide", "scene": load("res://scenes/ui/routes/turn_guide_route.tscn"), "props": {
+			"palette": palette, "round_number": 2, "phase_name": "Good",
+			"actions_remaining": 2, "opportunities_remaining": 3,
+			"has_weapons": true, "has_fx": true, "can_dodge": true,
+			"is_dodging": false, "can_postpone": true}},
 		{"name": "combat blast", "scene": load("res://scenes/ui/routes/combat_blast_route.tscn"), "props": {
 			"palette": palette, "rules": rules, "combatants": []}},
 		{"name": "dice tray", "scene": load("res://scenes/ui/routes/dice_tray_route.tscn"), "props": {

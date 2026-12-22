@@ -8,6 +8,8 @@ var equipment = preload('res://scripts/alternity_rules_equipment.gd').new(self)
 var combat = preload('res://scripts/alternity_rules_combat.gd').new(self)
 var achievements = preload('res://scripts/alternity_rules_achievements.gd').new(self)
 var fx = preload('res://scripts/alternity_rules_fx.gd').new(self)
+var companions = preload('res://scripts/alternity_rules_companions.gd').new(self)
+var track = preload('res://scripts/alternity_rules_track.gd').new(self)
 
 # Delegation wrappers removed. Sub-modules are exposed directly.
 
@@ -87,6 +89,7 @@ func load_core_data(path := "res://data/rules/alternity_core.json") -> void:
 	_load_cybertech_catalog()
 	_load_fx_catalog()
 	_load_career_packages_catalog()
+	companions.load_templates()
 
 
 func _index_constants() -> void:
@@ -305,6 +308,11 @@ func default_character() -> Dictionary:
 		},
 		"sold_species_skills": [],
 		"heightened_ability_stat": "",
+		"fx_mastery_skill": "",
+		"fx_awareness_type": "",
+		"fx_resistance_type": "",
+		"track_terrains": [],
+		"track_attempt_failures": 0,
 		"skill_ranks_at_level": {},
 		"selected_skills": {},
 		"selected_perks": {},
@@ -355,6 +363,18 @@ func ensure_character_shape(character: Dictionary) -> Dictionary:
 		character["fx_campaign_scale"] = FX_CAMPAIGN_SCALE_DEFAULT
 	if not character.has("heightened_ability_stat"):
 		character["heightened_ability_stat"] = ""
+	if not character.has("fx_mastery_skill"):
+		character["fx_mastery_skill"] = ""
+	if not character.has("track_terrains") or typeof(character.get("track_terrains")) != TYPE_ARRAY:
+		character["track_terrains"] = []
+	if not character.has("track_attempt_failures"):
+		character["track_attempt_failures"] = 0
+	else:
+		character["track_attempt_failures"] = clampi(_as_int(character.get("track_attempt_failures", 0)), 0, AlternityRulesTrack.MAX_FAILURES)
+	if not character.has("fx_awareness_type"):
+		character["fx_awareness_type"] = ""
+	if not character.has("fx_resistance_type"):
+		character["fx_resistance_type"] = ""
 
 	# Normalize achievement points and level first: skill rank clamping below
 	# depends on the achievement level being up to date.
@@ -431,6 +451,8 @@ func ensure_character_shape(character: Dictionary) -> Dictionary:
 	if not character.has("fx") or typeof(character["fx"]) != TYPE_DICTIONARY:
 		character["fx"] = {}
 	fx._normalize_fx(character)
+	if character.has("companions"):
+		companions._normalize_companions(character)
 	if not character.has("optional_rules") or typeof(character["optional_rules"]) != TYPE_DICTIONARY:
 		character["optional_rules"] = {}
 	for rule in OPTIONAL_RULES:
@@ -513,6 +535,44 @@ func get_skill_by_id(skill_id: int, character: Dictionary = {}) -> Dictionary:
 	var feat_ability := feat_check_ability_for_id(skill_id)
 	if not feat_ability.is_empty():
 		return feat_check_skill(feat_ability)
+	return {}
+
+
+## Resolve a check target back to a skill dictionary, supporting numbered skills,
+## custom skills, ability feat checks, and FX broad/specialty skills (whose id is -1).
+func resolve_check_skill(
+	skill_id: int,
+	fx_skill_name: String = "",
+	skill_label_text: String = "",
+	character: Dictionary = {}
+) -> Dictionary:
+	if skill_id >= 0:
+		return get_skill_by_id(skill_id, character)
+	if fx != null:
+		var candidates: Array[String] = []
+		var trimmed_fx := fx_skill_name.strip_edges()
+		if not trimmed_fx.is_empty():
+			candidates.append(trimmed_fx)
+		var trimmed_label := skill_label_text.strip_edges()
+		if not trimmed_label.is_empty():
+			var sep := trimmed_label.find(" - ")
+			if sep >= 0:
+				var after := trimmed_label.substr(sep + 3).strip_edges()
+				if not after.is_empty() and not candidates.has(after):
+					candidates.append(after)
+			if not candidates.has(trimmed_label):
+				candidates.append(trimmed_label)
+		for candidate in candidates:
+			var spec: Dictionary = fx.get_specialty_skill(candidate)
+			if not spec.is_empty():
+				var out := spec.duplicate(true)
+				out["type"] = "specialty"
+				return out
+			var broad: Dictionary = fx.get_broad_skill(candidate)
+			if not broad.is_empty():
+				var out := broad.duplicate(true)
+				out["type"] = "broad"
+				return out
 	return {}
 
 
@@ -1056,6 +1116,61 @@ func set_heightened_ability_target(character: Dictionary, ability: String) -> vo
 	character["heightened_ability_stat"] = upper if ABILITIES.has(upper) else ""
 
 
+const FX_TYPES := ["Arcane Magic", "Faith", "Super Power"]
+
+
+## Which FX specialty skill the FX Mastery perk applies its -1 step bonus to.
+## Source: Beyond Science: A Guide to FX p. 4; Table F1.
+func fx_mastery_target(character: Dictionary) -> String:
+	var chosen := String(character.get("fx_mastery_skill", "")).strip_edges()
+	if chosen.is_empty():
+		return ""
+	if fx != null:
+		var spec: Dictionary = fx.get_specialty_skill(chosen)
+		if spec.is_empty():
+			return ""
+		return String(spec.get("name", chosen))
+	return chosen
+
+
+func set_fx_mastery_target(character: Dictionary, skill_name: String) -> void:
+	var cleaned := skill_name.strip_edges()
+	if cleaned.is_empty():
+		character["fx_mastery_skill"] = ""
+		return
+	if fx != null:
+		var spec: Dictionary = fx.get_specialty_skill(cleaned)
+		character["fx_mastery_skill"] = String(spec.get("name", "")) if not spec.is_empty() else ""
+	else:
+		character["fx_mastery_skill"] = cleaned
+
+
+func _normalize_fx_type(fx_type: String) -> String:
+	var needle := fx_type.strip_edges().to_lower()
+	for option in FX_TYPES:
+		if String(option).to_lower() == needle:
+			return String(option)
+	return ""
+
+
+## Which FX type FX Awareness detects (Arcane Magic, Faith, or Super Power).
+func fx_awareness_target(character: Dictionary) -> String:
+	return _normalize_fx_type(String(character.get("fx_awareness_type", "")))
+
+
+func set_fx_awareness_target(character: Dictionary, fx_type: String) -> void:
+	character["fx_awareness_type"] = _normalize_fx_type(fx_type)
+
+
+## Which FX type FX Resistance grants +2 RM against (Arcane Magic, Faith, or Super Power).
+func fx_resistance_target(character: Dictionary) -> String:
+	return _normalize_fx_type(String(character.get("fx_resistance_type", "")))
+
+
+func set_fx_resistance_target(character: Dictionary, fx_type: String) -> void:
+	character["fx_resistance_type"] = _normalize_fx_type(fx_type)
+
+
 func achievement_adjusted_abilities(character: Dictionary) -> Dictionary:
 	var result := age_adjusted_abilities(character)
 
@@ -1239,12 +1354,16 @@ func character_resistance_modifier(character: Dictionary, ability: String) -> in
 			if b > max_melee_bonus:
 				max_melee_bonus = b
 		skill_bonus += max_melee_bonus
-	# Dodge deliberately grants nothing here. It is an active defence -- it costs
-	# an action and applies only from the phase it is rolled in -- and its
-	# printed benefits are the rank 3 second action, the reaction dodge and
-	# Hitting the Deck. The passive +1/+2/+3 that used to sit here was the
-	# martial-arts template copied onto a skill the manuals never give it to.
-	# Source: Player's Handbook pp. 67-68; Gamemaster Guide p. 72.
+	elif ability == "DEX":
+		# Dodge improves a hero's Dexterity resistance modifier by +1 at rank 4,
+		# +1 again at rank 8, and +1 again at rank 12. Source: Player's Handbook p. 71.
+		var r := skill_rank(character, 21) # Dodge
+		if r >= 12:
+			skill_bonus += 3
+		elif r >= 8:
+			skill_bonus += 2
+		elif r >= 4:
+			skill_bonus += 1
 	elif ability == "INT":
 		var r := skill_rank(character, 71) # Deduction
 		if r >= 12:
@@ -2669,7 +2788,9 @@ func skill_score(character: Dictionary, skill: Dictionary) -> Dictionary:
 		if skill.get("type", "") == "specialty" and _as_int(character.get("combat_spec_bonus_specialty", -1)) == skill_id:
 			step -= 1
 			step_breakdown.append({"source": "Combat Specialist", "step": -1, "detail": "Chosen combat specialty -1 step bonus"})
-			
+
+	step += _perk_skill_step_bonus(character, skill_id, parent_broad_id, step_breakdown)
+
 	return {
 		"ordinary": ordinary,
 		"good": good,
@@ -2696,6 +2817,46 @@ func _species_skill_step_bonus(character: Dictionary, skill_id: int) -> int:
 	if species_id == 4 and skill_id == 116:
 		return -1
 	return 0
+
+
+func _perk_skill_step_bonus(character: Dictionary, skill_id: int, parent_broad_id: int, step_breakdown: Array) -> int:
+	var bonus := 0
+	if is_perk_selected(character, "animal_friend") and (skill_id == 122 or parent_broad_id == 122):
+		bonus -= 1
+		step_breakdown.append({
+			"source": "Animal Friend",
+			"step": -1,
+			"detail": "Animal Friend perk grants a -1 step bonus to Animal Handling checks. Source: Player's Handbook p. 104.",
+		})
+	if is_perk_selected(character, "danger_sense") and skill_id == 126:
+		bonus -= 2
+		step_breakdown.append({
+			"source": "Danger Sense",
+			"step": -2,
+			"detail": "Danger Sense perk grants a -2 step bonus to Awareness-intuition checks. Source: Player's Handbook p. 104.",
+		})
+	if is_perk_selected(character, "fortitude") and skill_id == 53:
+		bonus -= 1
+		step_breakdown.append({
+			"source": "Fortitude",
+			"step": -1,
+			"detail": "Fortitude perk grants a -1 step bonus to Stamina-endurance checks. Source: Player's Handbook p. 105.",
+		})
+	if is_perk_selected(character, "observant") and skill_id == 127:
+		bonus -= 1
+		step_breakdown.append({
+			"source": "Observant",
+			"step": -1,
+			"detail": "Observant perk grants a -1 step bonus to Awareness-perception checks. Source: Player's Handbook p. 105.",
+		})
+	if is_perk_selected(character, "gearhead") and (skill_id == 116 or skill_id == 117):
+		bonus -= 1
+		step_breakdown.append({
+			"source": "Gearhead",
+			"step": -1,
+			"detail": "Gearhead perk grants a -1 step bonus to Technical Science-repair and juryrig checks. Source: Dark Matter Campaign Setting p. 59.",
+		})
+	return bonus
 
 
 func validate(character: Dictionary) -> Array:
@@ -3143,6 +3304,15 @@ func _validate_perks_and_flaws(character: Dictionary, messages: Array) -> void:
 
 	if is_perk_selected(character, "heightened_ability") and heightened_ability_target(character).is_empty():
 		messages.append("Heightened Ability perk requires selecting an ability to increase. Source: Player's Handbook p. 104.")
+
+	if is_perk_selected(character, "fx_mastery") and fx_mastery_target(character).is_empty():
+		messages.append("FX Mastery perk requires selecting an FX specialty skill. Source: Beyond Science: A Guide to FX p. 4.")
+
+	if is_perk_selected(character, "fx_awareness") and fx_awareness_target(character).is_empty():
+		messages.append("FX Awareness perk requires selecting an FX type (Arcane Magic, Faith, or Super Power). Source: Beyond Science: A Guide to FX p. 4.")
+
+	if is_perk_selected(character, "fx_resistance") and fx_resistance_target(character).is_empty():
+		messages.append("FX Resistance perk requires selecting an FX type (Arcane Magic, Faith, or Super Power). Source: Beyond Science: A Guide to FX p. 4.")
 
 	# Dark Matter: Dilettante (no skill rank may exceed current hero level)
 	if is_flaw_selected(character, "dilettante"):

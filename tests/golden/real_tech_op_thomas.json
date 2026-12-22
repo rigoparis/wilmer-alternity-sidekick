@@ -87,7 +87,10 @@
 
 			}
 		},
+		"fx_awareness_type": "",
 		"fx_campaign_scale": "heroic",
+		"fx_mastery_skill": "",
+		"fx_resistance_type": "",
 		"heightened_ability_stat": "",
 		"hero_name": "Thomas Johnson",
 		"last_resorts_rebought": 0.0,
@@ -172,7 +175,9 @@
 		"supplements": {
 			"beyond_science": true,
 			"dataware": false
-		}
+		},
+		"track_attempt_failures": 0,
+		"track_terrains": []
 	},
 	"summary": {
 		"ability_target": 60,
@@ -252,6 +257,7 @@
 					"name": "Power Martial Arts",
 					"range": "Personal",
 					"score": "9/4/2",
+					"skill_id": 17,
 					"type": "LI/O"
 				},
 				{
@@ -260,12 +266,15 @@
 					"damage": "d4s/d4+1s/d4w",
 					"equipped": false,
 					"hide": "0",
+					"item_id": "custom_0001",
 					"mass": "0",
 					"name": "Thrown rock/stone",
 					"quantity": 1,
 					"range": "",
 					"score": "4/2/1",
+					"skill_id": -1,
 					"slot": "",
+					"thrown": false,
 					"type": ""
 				}
 			],

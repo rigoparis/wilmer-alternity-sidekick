@@ -58,6 +58,16 @@ const EVENT_BUFF := "buff"
 ## `gm_given = true` (0 SP cost/bonus, exempt from the 3-perk / 3-flaw limit).
 const EVENT_PERK_FLAW_GRANT := "perk_flaw_grant"
 
+## A player's durability tracks were changed by the GM or approved by the GM.
+##
+## Follows the same ownership rule as AP awards and perk/flaw grants: the
+## campaign records the change as an event, and the player's device applies it
+## to its authoritative character file and pushes back an updated snapshot.
+const EVENT_DAMAGE_CHANGE := "damage_change"
+
+## A player's FX energy spent was changed by the GM or approved by the GM.
+const EVENT_FX_ENERGY_CHANGE := "fx_energy_change"
+
 ## AP Award reasons based on core Alternity GM guidelines
 const AP_REASON_COMPLETION := "Adventure Completion"
 const AP_REASON_ROLEPLAYING := "Roleplaying Bonus"
@@ -102,6 +112,7 @@ var active_round: Dictionary = {}
 ## current state: they disappear when answered and must survive a GM screen
 ## rebuild, campaign reopen, or a player's reconnect.
 var pending_check_requests: Array = []
+var pending_durability_requests: Array = []
 var pending_called_checks: Dictionary = {}
 var pending_attacks: Dictionary = {}
 var cancelled_attacks: Dictionary = {}
@@ -227,6 +238,10 @@ func remove_seat(player_id: String) -> bool:
 				var request = pending_check_requests[request_i]
 				if typeof(request) == TYPE_DICTIONARY and String(request.get("player_id", "")) == player_id:
 					pending_check_requests.remove_at(request_i)
+			for dur_i in range(pending_durability_requests.size() - 1, -1, -1):
+				var dur_req = pending_durability_requests[dur_i]
+				if typeof(dur_req) == TYPE_DICTIONARY and String(dur_req.get("player_id", "")) == player_id:
+					pending_durability_requests.remove_at(dur_i)
 			for check_id in pending_called_checks.keys():
 				resolve_called_check(String(check_id), player_id)
 			var removed_attack_ids: Array = []
@@ -281,6 +296,16 @@ func public_seats(connected_ids: Array = []) -> Array:
 				or AlternityNum.as_int(dmg.get("fatigue", 0)) > 0
 			)
 			cond = "Dying" if mortal > 0 else "Unhurt"
+		var dur_summary: Dictionary = {}
+		var raw_dur_summary = snap_dict.get("durability_summary", {})
+		if typeof(raw_dur_summary) == TYPE_DICTIONARY and not raw_dur_summary.is_empty():
+			dur_summary = (raw_dur_summary as Dictionary).duplicate(true)
+		elif not char_data.is_empty():
+			dur_summary = CharacterSnapshot.durability_summary_of(char_data)
+		var fx_summary: Dictionary = {}
+		var raw_fx_summary = snap_dict.get("fx_energy_summary", {})
+		if typeof(raw_fx_summary) == TYPE_DICTIONARY and not raw_fx_summary.is_empty():
+			fx_summary = (raw_fx_summary as Dictionary).duplicate(true)
 		list.append({
 			"player_id": pid,
 			"player_name": String(s.get("player_name", "Player")),
@@ -295,27 +320,9 @@ func public_seats(connected_ids: Array = []) -> Array:
 			"condition": cond,
 			"injured": injured,
 			"active_fx": (active_fx as Array).duplicate(true),
+			"durability": dur_summary,
+			"fx_energy": fx_summary,
 		})
-	# NPCs are public only once the GM has placed them in the encounter, and
-	# never expose sheet numbers or hidden statistics.
-	var combatants = active_round.get("combatants", [])
-	if typeof(combatants) == TYPE_ARRAY:
-		for combatant in combatants:
-			if typeof(combatant) != TYPE_DICTIONARY:
-				continue
-			var id := String(combatant.get("id", ""))
-			if npcs.has(id):
-				var npc_char: Dictionary = npcs[id]
-				list.append({
-					"player_id": id,
-					"player_name": "GM",
-					"character_name": String(npc_char.get("hero_name", "NPC")),
-					"portrait": String(npc_char.get("portrait", "")),
-					"is_gm": false,
-					"is_npc": true,
-					"connected": true,
-					"active_fx": CharacterSnapshot.active_fx_names(npc_char),
-				})
 	return list
 
 
@@ -402,6 +409,165 @@ func resolve_check_request(check_id: String) -> void:
 
 func check_requests() -> Array:
 	return pending_check_requests.duplicate(true)
+
+
+## Queue or replace a player's pending manual durability or FX energy change request.
+## At most one pending request is held per (player_id, category) so rapid box taps update in place.
+func queue_durability_request(request: Dictionary) -> void:
+	var player_id := String(request.get("player_id", ""))
+	if player_id.is_empty():
+		return
+	var clean := request.duplicate(true)
+	var category := String(clean.get("category", "durability"))
+	if category.is_empty():
+		category = "durability"
+	clean["category"] = category
+	if String(clean.get("request_id", "")).is_empty():
+		clean["request_id"] = new_id()
+	if String(clean.get("character_name", "")).strip_edges().is_empty():
+		clean["character_name"] = character_name_for(player_id)
+	if AlternityNum.as_int(clean.get("at", 0)) <= 0:
+		clean["at"] = int(Time.get_unix_time_from_system())
+	for i in range(pending_durability_requests.size()):
+		var existing = pending_durability_requests[i]
+		if typeof(existing) == TYPE_DICTIONARY \
+				and String(existing.get("player_id", "")) == player_id \
+				and String(existing.get("category", "durability")) == category:
+			pending_durability_requests[i] = clean
+			return
+	pending_durability_requests.append(clean)
+
+
+func resolve_durability_request(request_id: String, player_id: String = "", category: String = "") -> Dictionary:
+	for i in range(pending_durability_requests.size() - 1, -1, -1):
+		var existing = pending_durability_requests[i]
+		if typeof(existing) != TYPE_DICTIONARY:
+			continue
+		var matches_id := not request_id.is_empty() and String(existing.get("request_id", "")) == request_id
+		var matches_player := not player_id.is_empty() and String(existing.get("player_id", "")) == player_id
+		var matches_cat := category.is_empty() or String(existing.get("category", "durability")) == category
+		if matches_id or (request_id.is_empty() and matches_player and matches_cat):
+			pending_durability_requests.remove_at(i)
+			return (existing as Dictionary).duplicate(true)
+	return {}
+
+
+func durability_requests() -> Array:
+	return pending_durability_requests.duplicate(true)
+
+
+## Human-readable summary of what changed between two damage states.
+static func describe_damage_diff(
+	before_damage: Dictionary,
+	after_damage: Dictionary,
+	before_temp: Dictionary = {},
+	after_temp: Dictionary = {}
+) -> String:
+	var parts: Array = []
+	for track in ["stun", "wound", "mortal", "fatigue"]:
+		var prev := AlternityNum.as_int(before_damage.get(track, 0))
+		var curr := AlternityNum.as_int(after_damage.get(track, 0))
+		if prev != curr:
+			parts.append("%s %d -> %d" % [track.capitalize(), prev, curr])
+	if before_temp != after_temp:
+		if after_temp.is_empty() and not before_temp.is_empty():
+			parts.append("Temporary durability cleared")
+		else:
+			for track in ["stun", "wound", "mortal", "fatigue"]:
+				var prev_t := AlternityNum.as_int(before_temp.get(track, 0))
+				var curr_t := AlternityNum.as_int(after_temp.get(track, 0))
+				var prev_m := AlternityNum.as_int(before_temp.get("max_" + track, 0))
+				var curr_m := AlternityNum.as_int(after_temp.get("max_" + track, 0))
+				if prev_t != curr_t or prev_m != curr_m:
+					parts.append("Temp %s %d -> %d" % [track.capitalize(), prev_t, curr_t])
+	return ", ".join(parts)
+
+
+## Record a GM-applied or GM-approved durability update for a player seat.
+## Updates the seat's cached snapshot immediately so the GM roster and party
+## view stay in sync while the player's device absorbs the event into its sheet.
+func record_damage_change(
+	player_id: String,
+	after_damage: Dictionary,
+	after_temp: Dictionary = {},
+	source: String = "gm",
+	before_damage: Dictionary = {},
+	before_temp: Dictionary = {},
+	rules = null
+) -> Dictionary:
+	var seat := seat_for(player_id)
+	var prev_damage := before_damage.duplicate(true)
+	var prev_temp := before_temp.duplicate(true)
+	if not seat.is_empty():
+		var snap = seat.get("character_snapshot", {})
+		if typeof(snap) == TYPE_DICTIONARY and CharacterSnapshot.is_usable(snap):
+			var raw_char := CharacterSnapshot.character_of(snap)
+			if prev_damage.is_empty() and typeof(raw_char.get("damage")) == TYPE_DICTIONARY:
+				prev_damage = (raw_char.get("damage") as Dictionary).duplicate(true)
+			if prev_temp.is_empty() and typeof(raw_char.get("temporary_durability")) == TYPE_DICTIONARY:
+				prev_temp = (raw_char.get("temporary_durability") as Dictionary).duplicate(true)
+			var updated_snap := CharacterSnapshot.with_updated_damage(snap, after_damage, after_temp, rules)
+			seat["character_snapshot"] = updated_snap
+			var updated_char := CharacterSnapshot.character_of(updated_snap)
+			if typeof(updated_char.get("damage")) == TYPE_DICTIONARY:
+				after_damage = (updated_char.get("damage") as Dictionary).duplicate(true)
+			if typeof(updated_char.get("temporary_durability")) == TYPE_DICTIONARY:
+				after_temp = (updated_char.get("temporary_durability") as Dictionary).duplicate(true)
+			else:
+				after_temp = {}
+	var clean_after := {}
+	for track in ["stun", "wound", "mortal", "fatigue"]:
+		clean_after[track] = maxi(0, AlternityNum.as_int(after_damage.get(track, 0)))
+	var clean_before := {}
+	for track in ["stun", "wound", "mortal", "fatigue"]:
+		clean_before[track] = maxi(0, AlternityNum.as_int(prev_damage.get(track, 0)))
+	var summary := describe_damage_diff(clean_before, clean_after, prev_temp, after_temp)
+	if summary.is_empty():
+		summary = "Durability updated"
+	return append_event(EVENT_DAMAGE_CHANGE, player_id, {
+		"source": source,
+		"damage": clean_after,
+		"temporary_durability": after_temp.duplicate(true),
+		"before_damage": clean_before,
+		"before_temp": prev_temp.duplicate(true),
+		"summary": summary,
+	})
+
+
+## Record a GM-applied or GM-approved FX energy update for a player seat.
+func record_fx_energy_change(
+	player_id: String,
+	after_used: int,
+	source: String = "gm",
+	before_used: int = -1,
+	rules = null
+) -> Dictionary:
+	var seat := seat_for(player_id)
+	var prev_used := before_used
+	var final_used := maxi(0, after_used)
+	var spendable := 0
+	if not seat.is_empty():
+		var snap = seat.get("character_snapshot", {})
+		if typeof(snap) == TYPE_DICTIONARY and CharacterSnapshot.is_usable(snap):
+			var raw_char := CharacterSnapshot.character_of(snap)
+			if prev_used < 0:
+				prev_used = AlternityNum.as_int(raw_char.get("fx", {}).get("energy_used", 0))
+			var updated_snap := CharacterSnapshot.with_updated_fx_energy(snap, final_used, rules)
+			seat["character_snapshot"] = updated_snap
+			var updated_char := CharacterSnapshot.character_of(updated_snap)
+			final_used = AlternityNum.as_int(updated_char.get("fx", {}).get("energy_used", final_used))
+			var fx_sum: Dictionary = updated_snap.get("fx_energy_summary", {}) if typeof(updated_snap.get("fx_energy_summary")) == TYPE_DICTIONARY else {}
+			spendable = AlternityNum.as_int(fx_sum.get("spendable", 0))
+	if prev_used < 0:
+		prev_used = 0
+	var summary := "FX Energy spent %d -> %d" % [prev_used, final_used]
+	return append_event(EVENT_FX_ENERGY_CHANGE, player_id, {
+		"source": source,
+		"energy_used": final_used,
+		"before_energy_used": prev_used,
+		"spendable": spendable,
+		"summary": summary,
+	})
 
 
 ## Keep a ruled GM check until every intended player rolls or dismisses it.
@@ -657,7 +823,14 @@ func append_event(kind: String, player_id: String, payload: Dictionary) -> Dicti
 	payload = payload.duplicate(true)
 	if npcs.has(player_id):
 		payload["npc"] = true
-		if not _is_npc_in_active_round(player_id):
+		# NPC information (checks, rolls, stats, names, NPC-targeted damage) is
+		# strictly private to the GM and never broadcast to players.
+		var keep_public_buff := (
+			kind == EVENT_BUFF
+			and not String(payload.get("target_player_id", "")).is_empty()
+			and not npcs.has(String(payload.get("target_player_id", "")))
+		)
+		if not keep_public_buff:
 			payload["gm_only"] = true
 	if String(payload.get("character_name", "")).strip_edges().is_empty():
 		var seat := seat_for(player_id)
@@ -760,8 +933,48 @@ func visible_events_since(player_id: String, seq: int) -> Array:
 		if typeof(payload) == TYPE_DICTIONARY and bool(payload.get("gm_only", false)):
 			continue
 		if to.is_empty() or to == player_id or String(event.get("player_id", "")) == player_id:
-			out.append(public_event(event))
+			out.append(project_public_event(event))
 	return out
+
+
+## Sanitize one event for delivery to player devices using this campaign's NPC
+## registry, ensuring NPC checks, scores, and hidden NPC names never cross the wire.
+func project_public_event(event: Dictionary) -> Dictionary:
+	var copy := public_event(event)
+	var kind := String(copy.get("kind", ""))
+	var payload = copy.get("payload", {})
+	if typeof(payload) != TYPE_DICTIONARY:
+		return copy
+	if kind == EVENT_ATTACK:
+		copy["payload"] = sanitize_attack_for_player(payload)
+	elif kind == EVENT_BUFF and bool(payload.get("npc", false)):
+		var caster_id := String(copy.get("player_id", ""))
+		if npcs.has(caster_id):
+			payload["caster_name"] = character_name_for(caster_id) if is_npc_known(caster_id) else "Someone"
+			payload["character_name"] = payload["caster_name"]
+	return copy
+
+
+## Strip GM-private NPC check data and hide NPC names on attacks sent to players.
+##
+## Players never see NPC roll details or hidden NPC identities; only the settled
+## attack facts (weapon, degree, damage, impact, firepower) cross the wire.
+func sanitize_attack_for_player(attack: Dictionary) -> Dictionary:
+	var copy := attack.duplicate(true)
+	var details = copy.get("details", {})
+	var attacker_id := ""
+	if typeof(details) == TYPE_DICTIONARY:
+		attacker_id = String(details.get("attacker_id", ""))
+		details.erase("to_hit")
+		details.erase("step_breakdown")
+		details.erase("target_defence")
+		details.erase("dodge_step")
+		if npcs.has(attacker_id):
+			details.erase("attacker_id")
+			details["attacker_name"] = "An attacker"
+	if npcs.has(attacker_id):
+		copy["attacker_name"] = "An attacker"
+	return copy
 
 
 static func public_event(event: Dictionary) -> Dictionary:
@@ -962,6 +1175,9 @@ func get_campaign_supplements() -> Dictionary:
 ## NPCs belong to the host campaign, never to player seats.
 var npcs: Dictionary = {}
 var staged_npc_attacks: Array = []
+## Per-NPC campaign metadata owned by the GM, keyed by npc_id:
+## { "known": bool, "public_notes": String }
+var npc_meta: Dictionary = {}
 
 func add_npc(character: Dictionary) -> String:
 	var id := "npc_" + new_id()
@@ -969,7 +1185,60 @@ func add_npc(character: Dictionary) -> String:
 	return id
 
 func remove_npc(id: String) -> bool:
+	npc_meta.erase(id)
 	return npcs.erase(id)
+
+
+func is_npc_known(npc_id: String) -> bool:
+	if not npcs.has(npc_id):
+		return false
+	var meta = npc_meta.get(npc_id, {})
+	return typeof(meta) == TYPE_DICTIONARY and bool(meta.get("known", false))
+
+
+func npc_public_notes(npc_id: String) -> String:
+	var meta = npc_meta.get(npc_id, {})
+	if typeof(meta) != TYPE_DICTIONARY:
+		return ""
+	return String(meta.get("public_notes", ""))
+
+
+func set_npc_known(npc_id: String, known: bool) -> void:
+	if not npcs.has(npc_id):
+		return
+	var meta: Dictionary = npc_meta.get(npc_id, {}) if typeof(npc_meta.get(npc_id)) == TYPE_DICTIONARY else {}
+	meta["known"] = known
+	if not meta.has("public_notes"):
+		meta["public_notes"] = ""
+	npc_meta[npc_id] = meta
+
+
+func set_npc_public_notes(npc_id: String, notes: String) -> void:
+	if not npcs.has(npc_id):
+		return
+	var meta: Dictionary = npc_meta.get(npc_id, {}) if typeof(npc_meta.get(npc_id)) == TYPE_DICTIONARY else {}
+	meta["public_notes"] = notes.strip_edges()
+	npc_meta[npc_id] = meta
+
+
+## Public list of NPCs the GM has explicitly marked "Known to players".
+## Carries only portrait, name, and the GM's shared note -- never stats or checks.
+func known_npcs_public() -> Array:
+	var out: Array = []
+	for id in npcs:
+		var npc_id := String(id)
+		if not is_npc_known(npc_id):
+			continue
+		var npc_char: Dictionary = npcs[npc_id]
+		out.append({
+			"npc_id": npc_id,
+			"name": String(npc_char.get("hero_name", "NPC")),
+			"portrait": String(npc_char.get("portrait", "")),
+			"notes": npc_public_notes(npc_id),
+		})
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return String(a.get("name", "")).naturalnocasecmp_to(String(b.get("name", ""))) < 0)
+	return out
 
 func stage_npc_attack(attack_data: Dictionary) -> void:
 	staged_npc_attacks.append(attack_data.duplicate(true))
@@ -1021,6 +1290,7 @@ func to_dict() -> Dictionary:
 		"last_seq": _last_seq,
 		"seats": seats.duplicate(true),
 		"npcs": npcs.duplicate(true),
+		"npc_meta": npc_meta.duplicate(true),
 		"staged_npc_attacks": staged_npc_attacks.duplicate(true),
 		"events": events.duplicate(true),
 		"optional_rules": optional_rules.duplicate(true),
@@ -1028,6 +1298,7 @@ func to_dict() -> Dictionary:
 		"check_counts": check_counts.duplicate(true),
 		"active_round": active_round.duplicate(true),
 		"pending_check_requests": pending_check_requests.duplicate(true),
+		"pending_durability_requests": pending_durability_requests.duplicate(true),
 		"pending_called_checks": pending_called_checks.duplicate(true),
 		"pending_attacks": pending_attacks.duplicate(true),
 		"cancelled_attacks": cancelled_attacks.duplicate(true),
@@ -1044,6 +1315,8 @@ static func from_dict(data: Dictionary) -> CampaignSession:
 
 	var npc_data = data.get("npcs", {})
 	session.npcs = npc_data.duplicate(true) if npc_data is Dictionary else {}
+	var npc_meta_data = data.get("npc_meta", {})
+	session.npc_meta = npc_meta_data.duplicate(true) if npc_meta_data is Dictionary else {}
 	var seats_data = data.get("seats", [])
 	session.seats = seats_data.duplicate(true) if typeof(seats_data) == TYPE_ARRAY else []
 
@@ -1067,6 +1340,8 @@ static func from_dict(data: Dictionary) -> CampaignSession:
 	session.active_round = fight.duplicate(true) if typeof(fight) == TYPE_DICTIONARY else {}
 	var requests = data.get("pending_check_requests", [])
 	session.pending_check_requests = requests.duplicate(true) if typeof(requests) == TYPE_ARRAY else []
+	var dur_requests = data.get("pending_durability_requests", [])
+	session.pending_durability_requests = dur_requests.duplicate(true) if typeof(dur_requests) == TYPE_ARRAY else []
 	var called = data.get("pending_called_checks", {})
 	session.pending_called_checks = called.duplicate(true) if typeof(called) == TYPE_DICTIONARY else {}
 	var attacks = data.get("pending_attacks", {})

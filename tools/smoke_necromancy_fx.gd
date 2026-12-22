@@ -29,6 +29,8 @@ func _init() -> void:
 	_test_catalog_structure()
 	_test_medical_knowledge_synergy()
 	_test_zombie_mechanics()
+	_test_animate_dead_cast_modifiers()
+	_test_necromancy_backfire_and_life_battery()
 	_test_life_force_substitution()
 	_test_fortitude_box_calculations()
 	_test_fortitude_damage_absorption()
@@ -129,17 +131,98 @@ func _test_medical_knowledge_synergy() -> void:
 
 func _test_zombie_mechanics() -> void:
 	var hero := _character(14, 10, 12, 10)
-	check_eq(_rules.fx.zombie_control_limit(hero), 14, "Zombie control limit equals CON score (14)")
+	check_eq(_rules.fx.zombie_control_limit(hero), 0, "Zombie control limit is 0 before learning Animate dead")
 
 	_set_fx_rank(hero, "Necromancy", 1)
 	_set_fx_rank(hero, "Animate dead", 1)
+	check_eq(_rules.fx.zombie_control_limit(hero), 1, "Zombie control limit equals Animate dead skill rank (1)")
 	check_eq(_rules.fx.zombie_durability_bonus(hero), 0, "Animate dead rank 1 gives +0 minion durability bonus")
 
 	_set_fx_rank(hero, "Animate dead", 6)
+	check_eq(_rules.fx.zombie_control_limit(hero), 6, "Zombie control limit equals Animate dead skill rank (6)")
 	check_eq(_rules.fx.zombie_durability_bonus(hero), 1, "Animate dead rank 6 gives +1 minion durability bonus")
 
 	_set_fx_rank(hero, "Animate dead", 12)
+	check_eq(_rules.fx.zombie_control_limit(hero), 12, "Zombie control limit equals Animate dead skill rank (12)")
 	check_eq(_rules.fx.zombie_durability_bonus(hero), 2, "Animate dead rank 12 gives +2 minion durability bonus")
+
+	check_eq(_rules.fx.animate_dead_duration("Ordinary"), "1 day", "Animate dead Ordinary duration = 1 day")
+	check_eq(_rules.fx.animate_dead_duration("Good"), "1 week", "Animate dead Good duration = 1 week")
+	check_eq(_rules.fx.animate_dead_duration("Amazing"), "1 month", "Animate dead Amazing duration = 1 month")
+
+
+func _test_animate_dead_cast_modifiers() -> void:
+	var hero := _character(12, 12, 14, 10)
+	hero["achievement_level"] = 10
+	_set_fx_rank(hero, "Necromancy", 1)
+	_set_fx_rank(hero, "Animate dead", 3)
+
+	# Decay tiers (Beyond Science p. 32)
+	check_eq(AlternityNum.as_int(_rules.fx.animate_dead_decay_modifier("fresh").get("step", -1)), 0, "Fresh corpse (<1w) is +0")
+	check_eq(AlternityNum.as_int(_rules.fx.animate_dead_decay_modifier("1_6_weeks").get("step", -1)), 1, "1-6w corpse is +1")
+	check_eq(AlternityNum.as_int(_rules.fx.animate_dead_decay_modifier("6_12_weeks").get("step", -1)), 2, "6-12w corpse is +2")
+	check_eq(AlternityNum.as_int(_rules.fx.animate_dead_decay_modifier("12_24_weeks").get("step", -1)), 3, "12-24w corpse is +3")
+	check_false(bool(_rules.fx.animate_dead_decay_modifier("over_24_weeks").get("allowed", true)), ">24w corpse is unsuitable")
+
+	# Combined: 12-24w (+3) + Steal the Soul (-2) + Alien Chemistry (+5 no Xenomedicine) = +6
+	var mods := _rules.fx.animate_dead_cast_modifiers(hero, {
+		"corpse_age": "12_24_weeks",
+		"steal_the_soul": true,
+		"alien_chemistry": true,
+	})
+	check_true(bool(mods.get("allowed", false)), "12-24w corpse is allowed")
+	check_eq(AlternityNum.as_int(mods.get("step", 0)), 6, "Combined decay (+3) + Steal the Soul (-2) + alien (+5) = +6")
+
+	# Xenomedicine (skill 91) reduction of Alien Chemistry penalty
+	hero["selected_skills"][str(91)] = 1
+	check_eq(AlternityNum.as_int(_rules.fx.necromancy_alien_chemistry_penalty(hero).get("step", -1)), 3, "Xenomedicine rank 1 reduces alien penalty to +3")
+	hero["selected_skills"][str(91)] = 3
+	check_eq(AlternityNum.as_int(_rules.fx.necromancy_alien_chemistry_penalty(hero).get("step", -1)), 2, "Xenomedicine rank 3 reduces alien penalty to +2")
+	hero["selected_skills"][str(91)] = 6
+	check_eq(AlternityNum.as_int(_rules.fx.necromancy_alien_chemistry_penalty(hero).get("step", -1)), 1, "Xenomedicine rank 6 reduces alien penalty to +1")
+	hero["selected_skills"][str(91)] = 9
+	check_eq(AlternityNum.as_int(_rules.fx.necromancy_alien_chemistry_penalty(hero).get("step", -1)), 0, "Xenomedicine rank 9 eliminates alien penalty")
+
+
+func _test_necromancy_backfire_and_life_battery() -> void:
+	var hero := _character(12, 12, 14, 10)
+	_set_fx_rank(hero, "Necromancy", 1)
+	_set_fx_rank(hero, "Animate dead", 2)
+
+	# Critical Failure backfire flaw application & stacking (grants no SP)
+	var sp_before: int = AlternityNum.as_int(_rules.summary(hero).get("skill_points_remaining", 0))
+	var r1 := _rules.fx.apply_necromancy_backfire_flaw(hero, "obsessed")
+	check_true(bool(r1.get("ok", false)), "Obsessed backfire flaw applied")
+	check_eq(AlternityNum.as_int(r1.get("stacks", 0)), 1, "Obsessed stack = 1")
+	check_eq(AlternityNum.as_int(r1.get("bonus", 0)), 2, "Obsessed starts at tier 2")
+	var sp_after: int = AlternityNum.as_int(_rules.summary(hero).get("skill_points_remaining", 0))
+	check_eq(sp_after, sp_before, "Necromancy backfire flaw is gm_given and grants no free SP")
+
+	var r2 := _rules.fx.apply_necromancy_backfire_flaw(hero, "obsessed")
+	check_eq(AlternityNum.as_int(r2.get("stacks", 0)), 2, "Obsessed stacks to 2")
+	check_eq(AlternityNum.as_int(r2.get("bonus", 0)), 4, "Obsessed escalates to tier 4")
+
+	# Life Battery: add, overfill backfire check, draw success, draw failure dissipation
+	var bat := _rules.fx.add_life_battery(hero, "Obsidian Vial", "Raider", 3, 12)
+	var bid := String(bat.get("id", ""))
+	check_true(_rules.fx.has_usable_life_battery(hero), "Hero has usable life battery")
+
+	var overfill := _rules.fx.fill_life_battery(hero, bid, "Second Victim", 5, 10)
+	check_false(bool(overfill.get("ok", true)), "Cannot overfill an already-full life battery")
+	check_true(bool(overfill.get("backfire", false)), "Overfilling triggers Critical Failure backfire flag")
+
+	var draw1 := _rules.fx.draw_from_life_battery(hero, bid, true)
+	check_true(bool(draw1.get("ok", false)), "First draw succeeds")
+	check_eq(AlternityNum.as_int(draw1.get("remaining_fx", -1)), 2, "Consumes 1 mortal point (2 left)")
+	check_false(bool(draw1.get("dissipated", true)), "Spirit survives passed Endurance check")
+
+	var draw2 := _rules.fx.draw_from_life_battery(hero, bid, false)
+	check_true(bool(draw2.get("ok", false)), "Draw delivers 1 FX even when spirit dissipates on Endurance failure")
+	check_true(bool(draw2.get("dissipated", false)), "Spirit dissipates forever on failed Endurance check")
+	check_eq(AlternityNum.as_int(draw2.get("remaining_fx", -1)), 0, "Remaining FX drops to 0 after dissipation")
+
+	var draw3 := _rules.fx.draw_from_life_battery(hero, bid, true)
+	check_false(bool(draw3.get("ok", true)), "Drawing from dissipated battery fails")
 
 
 func _test_life_force_substitution() -> void:
@@ -166,6 +249,12 @@ func _test_life_force_substitution() -> void:
 
 	var sub_check_dead: Dictionary = _rules.fx.can_substitute_life_force(hero, 1)
 	check_true(not sub_check_dead.get("allowed", false), "Life force substitution disallowed when fatigue track is full")
+
+	# Life Force Substitution must NOT leak to non-Necromancy schools
+	_set_fx_rank(hero, "Pyromancy", 1)
+	_set_fx_rank(hero, "Fiery bolt", 1)
+	check_true(_rules.fx.can_substitute_fatigue(hero, "Animate dead"), "Necromancy spells may use Life Force Substitution")
+	check_false(_rules.fx.can_substitute_fatigue(hero, "Fiery bolt"), "Non-Necromancy spells cannot use Life Force Substitution even if hero knows Necromancy")
 
 
 func _test_fortitude_box_calculations() -> void:
@@ -288,6 +377,8 @@ func _test_attack_and_defense_forms() -> void:
 	# 1. Attack forms
 	var atk_forms: Array = _rules.fx.fx_attack_forms(hero)
 	check_eq(atk_forms.size(), 4, "4 attack forms generated for offensive Necromancy spells")
+	check_eq(String(atk_forms[1].get("score", "")), "13 / 6 / 3", "Zombie Servant attack score matches Beyond Science p. 85 (13 / 6 / 3)")
+	check_eq(String(atk_forms[1].get("damage", "")), "d4+2s / d4w / d4+2w", "Zombie Servant claw damage matches Beyond Science p. 85")
 
 	# Energy Drain scaling
 	_set_fx_rank(hero, "Energy drain", 1)

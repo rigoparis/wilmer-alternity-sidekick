@@ -23,6 +23,10 @@ func _normalize_fx(character: Dictionary) -> void:
 		fx_data["selected_skills"] = {}
 	if not fx_data.has("permanent_skills"):
 		fx_data["permanent_skills"] = {}
+	if fx_data.has("life_batteries") and typeof(fx_data["life_batteries"]) != TYPE_ARRAY:
+		fx_data["life_batteries"] = []
+	if fx_data.has("necromancy_flaw_stacks") and typeof(fx_data["necromancy_flaw_stacks"]) != TYPE_DICTIONARY:
+		fx_data["necromancy_flaw_stacks"] = {}
 	character["fx"] = fx_data
 
 func is_fx_active(character: Dictionary) -> bool:
@@ -228,13 +232,20 @@ const PERMANENT_STAT_SKILL_MAP := {
 }
 
 
-func can_substitute_fatigue(character: Dictionary, skill_name: String) -> bool:
+func is_necromancy_skill(skill_name: String) -> bool:
+	var needle := skill_name.strip_edges().to_lower()
+	if needle == "necromancy":
+		return true
 	var skill := get_specialty_skill(skill_name)
-	return is_fx_skill_selected(character, "Necromancy") or String(skill.get("broad_skill", "")) == "Necromancy"
+	return String(skill.get("broad_skill", "")).to_lower() == "necromancy"
+
+
+func can_substitute_fatigue(character: Dictionary, skill_name: String) -> bool:
+	return is_fx_skill_selected(character, "Necromancy") and is_necromancy_skill(skill_name)
 
 
 ## Read-only check for whether a character can pay an activation without mutating state.
-func can_pay_activation(character: Dictionary, skill_name: String, extra_points: int = 0) -> Dictionary:
+func can_pay_activation(character: Dictionary, skill_name: String, extra_points: int = 0, use_life_battery: bool = false) -> Dictionary:
 	var skill := get_specialty_skill(skill_name)
 	if skill.is_empty() or is_fx_skill_permanent(character, skill_name):
 		return {"ok": true, "energy": 0, "fatigue": 0}
@@ -242,6 +253,12 @@ func can_pay_activation(character: Dictionary, skill_name: String, extra_points:
 	if not bool(score.get("usable", false)):
 		return {"ok": false, "reason": score.get("reason", "Power unavailable")}
 	var cost := AlternityNum.as_int(fx_activation_cost(character, skill_name).get("total", 0)) + maxi(0, extra_points)
+	if use_life_battery:
+		if not can_substitute_fatigue(character, skill_name):
+			return {"ok": false, "reason": "Life batteries can only fuel Necromancy spells."}
+		if not has_usable_life_battery(character):
+			return {"ok": false, "reason": "No filled life battery available."}
+		return {"ok": true, "energy": 0, "fatigue": 0, "battery_points": cost}
 	var available := AlternityNum.as_int(fx_energy(character).get("available", 0))
 	var fatigue := maxi(0, cost - available) * 2
 	if fatigue > 0:
@@ -262,6 +279,8 @@ func pay_activation(character: Dictionary, skill_name: String, extra_points: int
 	var fatigue := AlternityNum.as_int(check.get("fatigue", 0))
 	var spent := spend_energy(character, energy_cost)
 	if fatigue > 0:
+		if not character.has("damage") or typeof(character["damage"]) != TYPE_DICTIONARY:
+			character["damage"] = {}
 		character["damage"]["fatigue"] = AlternityNum.as_int(character["damage"].get("fatigue", 0)) + fatigue
 	return {"ok": true, "energy": spent, "fatigue": fatigue}
 
@@ -735,6 +754,17 @@ func fx_skill_score(character: Dictionary, skill_name: String) -> Dictionary:
 	if dazed != 0:
 		step_breakdown.append({"source": "Damage / Dazed Condition", "step": dazed, "detail": "Penalty from marked Mortal/Fatigue damage or Dazed state."})
 
+	# FX Mastery perk: -1 step bonus to the chosen FX specialty skill (Beyond Science p. 4).
+	if not is_broad and _get_parent().is_perk_selected(character, "fx_mastery"):
+		var mastery_target: String = _get_parent().fx_mastery_target(character)
+		if not mastery_target.is_empty() and mastery_target.to_lower() == skill_name.strip_edges().to_lower():
+			step -= 1
+			step_breakdown.append({
+				"source": "FX Mastery",
+				"step": -1,
+				"detail": "FX Mastery perk grants a -1 step bonus to %s. Source: Beyond Science: A Guide to FX p. 4." % skill_name,
+			})
+
 	# Medical Science - Medical Knowledge synergy for Animate Dead
 	if skill_name.to_lower() == "animate dead":
 		var med_rank: int = _get_parent().skill_rank(character, 87)
@@ -766,9 +796,7 @@ func fx_skill_score(character: Dictionary, skill_name: String) -> Dictionary:
 			var pool: Dictionary = fx_energy(character)
 			var available: int = AlternityNum.as_int(pool.get("available", 0))
 			if available < cost:
-				var parent_broad := String(specialty.get("broad_skill", ""))
-				var has_necromancy: bool = is_fx_skill_selected(character, "Necromancy") or parent_broad.to_lower() == "necromancy"
-				if has_necromancy:
+				if can_substitute_fatigue(character, skill_name):
 					var needed_fx := cost - available
 					var needed_fatigue := needed_fx * 2
 					var dur: Dictionary = _get_parent().durability(character)
@@ -780,6 +808,12 @@ func fx_skill_score(character: Dictionary, skill_name: String) -> Dictionary:
 							"source": "Life Force Substitution",
 							"step": 0,
 							"detail": "FX energy insufficient; substituting %d fatigue points (%d available FX + %d fatigue). Source: Beyond Science p. 31." % [needed_fatigue, available, needed_fatigue]
+						})
+					elif has_usable_life_battery(character):
+						step_breakdown.append({
+							"source": "Life Battery",
+							"step": 0,
+							"detail": "FX energy and fatigue insufficient; may draw FX from a filled life battery. Source: Beyond Science p. 31."
 						})
 					else:
 						return _fx_unusable(
@@ -822,12 +856,14 @@ func _fx_unusable(reason: String) -> Dictionary:
 
 
 ## Checks whether a character can use Life Force Substitution (2 Fatigue per 1 missing FX).
-## Only available to practitioners of Necromancy.
+## Only available to practitioners of Necromancy casting Necromancy spells.
 ## Source: Beyond Science: A Guide to FX p. 31.
-func can_substitute_life_force(character: Dictionary, cost: int) -> Dictionary:
+func can_substitute_life_force(character: Dictionary, cost: int, skill_name: String = "") -> Dictionary:
 	var has_necromancy: bool = is_fx_skill_selected(character, "Necromancy")
 	if not has_necromancy:
 		return {"allowed": false, "reason": "Character does not possess the Necromancy broad skill."}
+	if not skill_name.is_empty() and not is_necromancy_skill(skill_name):
+		return {"allowed": false, "reason": "Life Force Substitution only applies to Necromancy spells."}
 	var pool: Dictionary = fx_energy(character)
 	var available: int = AlternityNum.as_int(pool.get("available", 0))
 	if available >= cost:
@@ -981,17 +1017,18 @@ func clear_temporary_durability(character: Dictionary) -> void:
 	character.erase("temporary_durability")
 
 
-## Control limit for Animate Dead: CON score.
+## Control limit for Animate Dead: equal to the Animate dead specialty skill rank.
+## Each slot covers one human-sized brain (or multiple smaller creatures up to
+## the same combined brain mass: 2 medium dogs, 3 cats/monkeys, or 20 rats).
 ## Source: Beyond Science: A Guide to FX p. 32.
 func zombie_control_limit(character: Dictionary) -> int:
-	var abilities: Dictionary = _get_parent().effective_abilities(character)
-	return AlternityNum.as_int(abilities.get("CON", 10))
+	return fx_skill_rank(character, "Animate dead")
 
 
-## Durability bonus for zombies created by Animate Dead:
-## Rank 6: +1 to all durability tracks (+1 stun, +1 wound, +1 mortal).
-## Rank 12: +2 to all durability tracks (+2 stun, +2 wound, +2 mortal).
-## Source: Beyond Science: A Guide to FX p. 32.
+## Durability bonus for zombies created by Animate Dead (More Durable Zombies ⊗):
+## Rank 6: +1 to each durability rating (Stun, Wound, Mortal, Fatigue).
+## Rank 12: +2 to each durability rating. Cannot be purchased early.
+## Source: Beyond Science: A Guide to FX pp. 3, 32.
 func zombie_durability_bonus(character: Dictionary) -> int:
 	var rank := fx_skill_rank(character, "Animate dead")
 	if rank >= 12:
@@ -999,6 +1036,387 @@ func zombie_durability_bonus(character: Dictionary) -> int:
 	elif rank >= 6:
 		return 1
 	return 0
+
+
+## Corpse decay step penalty for Animate Dead.
+## Source: Beyond Science: A Guide to FX p. 32.
+func animate_dead_decay_modifier(corpse_age: String) -> Dictionary:
+	match corpse_age.strip_edges().to_lower():
+		"", "fresh", "under_1_week":
+			return {"allowed": true, "step": 0, "label": "Less than 1 week"}
+		"1_6_weeks":
+			return {"allowed": true, "step": 1, "label": "1–6 weeks"}
+		"6_12_weeks":
+			return {"allowed": true, "step": 2, "label": "6–12 weeks"}
+		"12_24_weeks":
+			return {"allowed": true, "step": 3, "label": "12–24 weeks"}
+		"over_24_weeks":
+			return {
+				"allowed": false,
+				"step": 0,
+				"label": "More than 24 weeks",
+				"reason": "Corpses dead more than 24 weeks are unsuitable and cannot be animated. Source: Beyond Science p. 32.",
+			}
+	return {"allowed": true, "step": 0, "label": "Less than 1 week"}
+
+
+## Alien chemistry penalty (+5 steps) for Necromancy spells cast on creatures
+## with different basic chemistry from the caster. Medical Science–xenomedicine
+## (skill ID 91) reduces this to +3 at rank 1 and improves normally (+2 at rank 3,
+## +1 at rank 6, +0 at rank 9).
+## Source: Beyond Science p. 31; Player's Handbook p. 86.
+func necromancy_alien_chemistry_penalty(character: Dictionary) -> Dictionary:
+	var xeno_rank: int = _get_parent().skill_rank(character, 91)
+	var penalty := 5
+	if xeno_rank >= 9:
+		penalty = 0
+	elif xeno_rank >= 6:
+		penalty = 1
+	elif xeno_rank >= 3:
+		penalty = 2
+	elif xeno_rank >= 1:
+		penalty = 3
+	var detail := (
+		"Alien chemistry penalty (+5 steps, no Xenomedicine). Source: Beyond Science p. 31."
+		if xeno_rank <= 0
+		else "Alien chemistry penalty reduced by Medical Science–xenomedicine rank %d (+%d step%s). Source: Beyond Science p. 31; PHB p. 86."
+		% [xeno_rank, penalty, "" if penalty == 1 else "s"]
+	)
+	return {
+		"step": penalty,
+		"xenomedicine_rank": xeno_rank,
+		"detail": detail,
+	}
+
+
+## Combined situational modifiers for casting Animate Dead.
+## options:
+##   corpse_age: "fresh" | "1_6_weeks" | "6_12_weeks" | "12_24_weeks" | "over_24_weeks"
+##   steal_the_soul: bool (-2 step bonus if corpse was drained by Steal the Soul)
+##   alien_chemistry: bool (+5 step penalty, reduced by Xenomedicine rank)
+func animate_dead_cast_modifiers(character: Dictionary, options: Dictionary) -> Dictionary:
+	var age := String(options.get("corpse_age", "fresh"))
+	var decay := animate_dead_decay_modifier(age)
+	if not bool(decay.get("allowed", true)):
+		return {
+			"allowed": false,
+			"reason": String(decay.get("reason", "Corpse is unsuitable.")),
+			"step": 0,
+			"step_breakdown": [],
+		}
+	var total_step := 0
+	var breakdown: Array = []
+	var decay_step := AlternityNum.as_int(decay.get("step", 0))
+	if decay_step != 0:
+		total_step += decay_step
+		breakdown.append({
+			"source": "Corpse Decay (%s)" % String(decay.get("label", "")),
+			"step": decay_step,
+			"detail": "Corpse dead %s (+%d step penalty). Source: Beyond Science p. 32." % [String(decay.get("label", "")), decay_step],
+		})
+	if bool(options.get("steal_the_soul", false)):
+		total_step -= 2
+		breakdown.append({
+			"source": "Steal the Soul Synergy",
+			"step": -2,
+			"detail": "Corpse drained via Steal the Soul (-2 step bonus). Source: Beyond Science p. 33.",
+		})
+	if bool(options.get("alien_chemistry", false)):
+		var alien := necromancy_alien_chemistry_penalty(character)
+		var alien_step := AlternityNum.as_int(alien.get("step", 5))
+		total_step += alien_step
+		breakdown.append({
+			"source": "Alien Chemistry",
+			"step": alien_step,
+			"detail": String(alien.get("detail", "")),
+		})
+	return {
+		"allowed": true,
+		"reason": "",
+		"step": total_step,
+		"step_breakdown": breakdown,
+	}
+
+
+## Duration of Animate Dead based on skill check degree.
+## Source: Beyond Science: A Guide to FX p. 32.
+func animate_dead_duration(degree: String) -> String:
+	match degree.strip_edges().to_lower():
+		"ordinary":
+			return "1 day"
+		"good":
+			return "1 week"
+		"amazing":
+			return "1 month"
+	return ""
+
+
+## Official Necromancy Critical Failure flaws (Beyond Science, p. 31).
+func necromancy_backfire_flaws() -> Array:
+	return ["poor_looks", "obsessed", "phobia"]
+
+
+func necromancy_flaw_stacks(character: Dictionary) -> Dictionary:
+	var raw_stacks = character.get("fx", {}).get("necromancy_flaw_stacks", {})
+	return raw_stacks.duplicate(true) if typeof(raw_stacks) == TYPE_DICTIONARY else {}
+
+
+## Apply a Necromancy Critical Failure backfire flaw to a character.
+## Marks the flaw gm_given so it grants no SP and does not count against
+## character-creation limits, while tracking cumulative stacks (Beyond Science p. 31).
+func apply_necromancy_backfire_flaw(character: Dictionary, flaw_id: String) -> Dictionary:
+	var clean_id := flaw_id.strip_edges().to_lower()
+	if not (clean_id in necromancy_backfire_flaws()):
+		return {"ok": false, "reason": "Not a Necromancy backfire flaw."}
+	_normalize_fx(character)
+	if not character["fx"].has("necromancy_flaw_stacks") or typeof(character["fx"]["necromancy_flaw_stacks"]) != TYPE_DICTIONARY:
+		character["fx"]["necromancy_flaw_stacks"] = {}
+	var parent = _get_parent()
+	var stacks: Dictionary = character["fx"]["necromancy_flaw_stacks"]
+	var new_stack := AlternityNum.as_int(stacks.get(clean_id, 0)) + 1
+	stacks[clean_id] = new_stack
+	character["fx"]["necromancy_flaw_stacks"] = stacks
+
+	var current_bonus := AlternityNum.as_int(parent.flaw_bonus_selected(character, clean_id))
+	var target_bonus := current_bonus
+	if clean_id == "poor_looks":
+		target_bonus = 3
+	else:
+		# Obsessed & Phobia support 2 / 4 / 6 severity tiers; step up on repeats.
+		if current_bonus <= 0:
+			target_bonus = 2
+		elif current_bonus < 4:
+			target_bonus = 4
+		else:
+			target_bonus = 6
+	parent.set_flaw_selected(character, clean_id, target_bonus)
+	parent.set_flaw_gm_given(character, clean_id, true)
+	return {
+		"ok": true,
+		"flaw_id": clean_id,
+		"stacks": new_stack,
+		"bonus": target_bonus,
+	}
+
+
+# --- Life Batteries (Beyond Science pp. 31, 33) ----------------------------
+
+func life_batteries(character: Dictionary) -> Array:
+	var raw_list = character.get("fx", {}).get("life_batteries", [])
+	return raw_list.duplicate(true) if typeof(raw_list) == TYPE_ARRAY else []
+
+
+func has_usable_life_battery(character: Dictionary) -> bool:
+	for entry in character.get("fx", {}).get("life_batteries", []):
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		if not bool(entry.get("known_empty", false)) and AlternityNum.as_int(entry.get("max_fx", 0)) > 0:
+			return true
+	return false
+
+
+func add_life_battery(
+	character: Dictionary,
+	label: String,
+	victim_name: String = "",
+	mortal_points: int = 0,
+	endurance_score: int = 10
+) -> Dictionary:
+	_normalize_fx(character)
+	if not character["fx"].has("life_batteries") or typeof(character["fx"]["life_batteries"]) != TYPE_ARRAY:
+		character["fx"]["life_batteries"] = []
+	var clean_label := label.strip_edges()
+	if clean_label.is_empty():
+		clean_label = "Life Battery #%d" % (character["fx"]["life_batteries"].size() + 1)
+	var cap := maxi(0, mortal_points)
+	var entry := {
+		"id": CampaignSession.new_id(),
+		"label": clean_label,
+		"victim_name": victim_name.strip_edges(),
+		"max_fx": cap,
+		"remaining_fx": cap,
+		"endurance_score": maxi(1, endurance_score),
+		"dissipated": cap <= 0,
+		"known_empty": cap <= 0,
+	}
+	character["fx"]["life_batteries"].append(entry)
+	return entry.duplicate(true)
+
+
+## Fill an existing life battery with a stolen spirit (Steal the Soul, Beyond Science p. 33).
+## Attempting to insert a spirit into a still-full battery triggers a Necromancy Critical Failure
+## backfire on the caster and has no effect on the target.
+func fill_life_battery(
+	character: Dictionary,
+	battery_id: String,
+	victim_name: String,
+	mortal_points: int,
+	endurance_score: int = 10
+) -> Dictionary:
+	_normalize_fx(character)
+	if not character["fx"].has("life_batteries") or typeof(character["fx"]["life_batteries"]) != TYPE_ARRAY:
+		return {"ok": false, "backfire": false, "reason": "Life battery not found."}
+	var batteries: Array = character["fx"]["life_batteries"]
+	for i in batteries.size():
+		var entry = batteries[i]
+		if typeof(entry) != TYPE_DICTIONARY or String(entry.get("id", "")) != battery_id:
+			continue
+		var still_full: bool = not bool(entry.get("dissipated", true)) and AlternityNum.as_int(entry.get("remaining_fx", 0)) > 0
+		if still_full:
+			return {
+				"ok": false,
+				"backfire": true,
+				"reason": "This life battery already holds a spirit! Attempting to trap another triggers a Necromancy Critical Failure backfire and has no effect on the target. Source: Beyond Science p. 33.",
+			}
+		var cap := maxi(1, mortal_points)
+		entry["victim_name"] = victim_name.strip_edges()
+		entry["max_fx"] = cap
+		entry["remaining_fx"] = cap
+		entry["endurance_score"] = maxi(1, endurance_score)
+		entry["dissipated"] = false
+		entry["known_empty"] = false
+		batteries[i] = entry
+		return {"ok": true, "backfire": false, "battery": entry.duplicate(true)}
+	return {"ok": false, "backfire": false, "reason": "Life battery not found."}
+
+
+func remove_life_battery(character: Dictionary, battery_id: String) -> bool:
+	_normalize_fx(character)
+	if not character["fx"].has("life_batteries") or typeof(character["fx"]["life_batteries"]) != TYPE_ARRAY:
+		return false
+	var batteries: Array = character["fx"]["life_batteries"]
+	for i in batteries.size():
+		var entry = batteries[i]
+		if typeof(entry) == TYPE_DICTIONARY and String(entry.get("id", "")) == battery_id:
+			batteries.remove_at(i)
+			return true
+	return false
+
+
+## Draw 1 FX energy point from a life battery.
+## Consumes 1 mortal point of stored essence and applies the trapped spirit's
+## Stamina–endurance dissipation check result (Beyond Science p. 31).
+func draw_from_life_battery(character: Dictionary, battery_id: String, endurance_check_passed: bool) -> Dictionary:
+	_normalize_fx(character)
+	if not character["fx"].has("life_batteries") or typeof(character["fx"]["life_batteries"]) != TYPE_ARRAY:
+		return {"ok": false, "fx_gained": 0, "dissipated": true, "reason": "Life battery not found."}
+	var batteries: Array = character["fx"]["life_batteries"]
+	for i in batteries.size():
+		var entry = batteries[i]
+		if typeof(entry) != TYPE_DICTIONARY or String(entry.get("id", "")) != battery_id:
+			continue
+		var rem := AlternityNum.as_int(entry.get("remaining_fx", 0))
+		if bool(entry.get("dissipated", false)) or rem <= 0:
+			entry["dissipated"] = true
+			entry["remaining_fx"] = 0
+			entry["known_empty"] = true
+			batteries[i] = entry
+			return {
+				"ok": false,
+				"fx_gained": 0,
+				"remaining_fx": 0,
+				"dissipated": true,
+				"reason": "The life battery is empty — the trapped spirit has dissipated. Source: Beyond Science p. 31.",
+			}
+		rem -= 1
+		var dissipated_now: bool = (not endurance_check_passed) or rem <= 0
+		entry["remaining_fx"] = 0 if dissipated_now else rem
+		entry["dissipated"] = dissipated_now
+		entry["known_empty"] = dissipated_now
+		batteries[i] = entry
+		return {
+			"ok": true,
+			"fx_gained": 1,
+			"remaining_fx": AlternityNum.as_int(entry.get("remaining_fx", 0)),
+			"dissipated": dissipated_now,
+			"battery": entry.duplicate(true),
+		}
+	return {"ok": false, "fx_gained": 0, "dissipated": true, "reason": "Life battery not found."}
+
+
+# --- Druidism Summoning Helpers (Beyond Science pp. 37, 40-41) -------------
+
+func child_of_earth_cast_modifiers(options: Dictionary) -> Dictionary:
+	var material := String(options.get("stone_material", "natural")).strip_edges().to_lower()
+	match material:
+		"worked":
+			return {
+				"step": 1,
+				"step_breakdown": [{
+					"source": "Worked Stone",
+					"step": 1,
+					"detail": "Invoking on worked stone (such as a statue) inflicts +1 step penalty. Source: Beyond Science p. 41.",
+				}],
+			}
+		"manufactured":
+			return {
+				"step": 2,
+				"step_breakdown": [{
+					"source": "Manufactured Stone",
+					"step": 2,
+					"detail": "Invoking on manufactured aggregate stone (bricks/concrete) inflicts +2 step penalty. Source: Beyond Science p. 41.",
+				}],
+			}
+	return {"step": 0, "step_breakdown": []}
+
+
+func child_of_earth_duration(degree: String, extra_fx: int = 0) -> String:
+	var tier := ["ordinary", "good", "amazing"].find(degree.strip_edges().to_lower()) + 1
+	if tier <= 0:
+		return ""
+	var base_minutes := 10 + (10 * tier)
+	var total_minutes := int(round(base_minutes * (1.0 + 0.5 * maxi(0, extra_fx))))
+	return "%d minutes" % total_minutes
+
+
+func kinship_of_beasts_duration_minutes(character: Dictionary) -> int:
+	var rank := fx_skill_rank(character, "Kinship of beasts")
+	var mins := 10
+	if rank >= 3:
+		mins += 10
+	if rank >= 6:
+		mins += 10
+	if rank >= 9:
+		mins += 10
+	return mins
+
+
+func kinship_of_beasts_limits(character: Dictionary) -> Dictionary:
+	var rank := fx_skill_rank(character, "Kinship of beasts")
+	var mult := 1
+	var max_single := "1 animal (45–175 kg)"
+	if rank >= 12:
+		mult = 4
+		max_single = "1 animal of any size"
+	elif rank >= 8:
+		mult = 4
+		max_single = "1 animal up to 1 metric ton (or 2 up to 900 kg)"
+	elif rank >= 4:
+		mult = 2
+		max_single = "1 animal up to 900 kg"
+	return {
+		"rank": rank,
+		"multiplier": mult,
+		"duration_minutes": kinship_of_beasts_duration_minutes(character),
+		"medium_count": 1 * mult,
+		"small_count": 3 * mult,
+		"tiny_count": 10 * mult,
+		"max_single": max_single,
+	}
+
+
+func kinship_of_beasts_cast_modifiers(options: Dictionary) -> Dictionary:
+	var alien_pen := clampi(AlternityNum.as_int(options.get("alien_animal_penalty", 0)), 0, 3)
+	if alien_pen <= 0:
+		return {"step": 0, "step_breakdown": []}
+	return {
+		"step": alien_pen,
+		"step_breakdown": [{
+			"source": "Alien Animal",
+			"step": alien_pen,
+			"detail": "Nonterrestrial animal imposes +%d step penalty (+1 to +3 at GM discretion). Source: Beyond Science p. 40." % alien_pen,
+		}],
+	}
 
 
 ## Attack forms granted by FX powers (e.g. Energy Drain, Zombie Servant minion, etc.)
@@ -1027,16 +1445,17 @@ func fx_attack_forms(character: Dictionary) -> Array:
 		var limit := zombie_control_limit(character)
 		var dur_bonus := zombie_durability_bonus(character)
 		forms.append({
-			"name": "Zombie Servant (Minion)",
-			"score": "Max Control: %d" % limit,
+			"name": "Zombie Servant (Claws)",
+			"skill_name": "Animate dead",
+			"score": "13 / 6 / 3",
 			"base_die": "+d0",
 			"type": "LI/O",
 			"range": "Melee",
-			"damage": "d4+1w/d4+2w/d4+3w",
+			"damage": "d4+2s / d4w / d4+2w",
 			"hide": "-",
 			"clip_size": "-",
 			"mass": "-",
-			"detail": "Zombie minion slam/bite. Durability bonus: +%d to all tracks." % dur_bonus,
+			"detail": "Human/Mechalus zombie claws (Beyond Science p. 85). Control limit: %d slot%s; Durability bonus: +%d to all ratings." % [limit, "" if limit == 1 else "s", dur_bonus],
 		})
 	if is_fx_skill_selected(character, "Mummy's curse"):
 		var score := fx_skill_score(character, "Mummy's curse")

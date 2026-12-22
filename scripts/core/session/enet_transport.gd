@@ -54,6 +54,9 @@ const PEER_PING_INTERVAL_MS := 2_000
 ## ENet timeout window above.
 const LIVENESS_TIMEOUT_MS := 3_000
 const FOREGROUND_PROBE_INTERVAL_MS := 15_000
+## Ceiling for an initial connect or reconnect handshake before expiring a
+## stalled socket (e.g. while mobile Wi-Fi is still waking up after app switch).
+const CONNECT_TIMEOUT_MS := 5_000
 
 # Message kinds. The client speaks the first three; the host speaks the rest.
 const MSG_HELLO := "hello"
@@ -79,6 +82,8 @@ const MSG_CHARACTER := "character"
 const MSG_CHECK_REQUEST := "check_request"
 const MSG_CHECK_RULING := "check_ruling"
 const MSG_CHECK_DISMISS := "check_dismiss"
+const MSG_DURABILITY_REQUEST := "durability_request"
+const MSG_DURABILITY_RULING := "durability_ruling"
 
 ## The fight. The host owns the round and sends it whole on every change; a
 ## player device answers with its action check when one is owed.
@@ -155,6 +160,7 @@ var _campaign_name: String = ""
 var _campaign_optional_rules: Dictionary = {}
 var _campaign_supplements: Dictionary = {}
 var _table_seats: Array = []
+var _known_npcs: Array = []
 var _since_seq: int = 0
 var _handshaken: bool = false
 ## Campaign id -> {player_id, last_seq}. Kept on the client only. A manual IP
@@ -170,6 +176,8 @@ var _host_supports_ping: bool = false
 var _last_host_rx_msec: int = 0
 var _probe_deadline_msec: int = 0
 var _probe_nonce: int = 0
+var _connect_started_msec: int = -1
+var connect_timeout_ms: int = CONNECT_TIMEOUT_MS
 
 
 func _init() -> void:
@@ -258,6 +266,16 @@ func remote_port() -> int:
 	return _remote_port
 
 
+## Update the host address/port for future reconnects (for example when LAN
+## discovery locates the same campaign after the GM's Wi-Fi IP changed).
+func update_remote_address(address: String, port: int = DEFAULT_PORT) -> void:
+	var trimmed := address.strip_edges()
+	if trimmed.is_empty():
+		return
+	_remote_address = trimmed
+	_remote_port = port if port > 0 else DEFAULT_PORT
+
+
 ## A refusal can arrive over a healthy socket (for example, when app versions
 ## differ). Only retry when the socket itself is gone or could not be opened.
 ##
@@ -305,7 +323,9 @@ func _open_client() -> Error:
 	_reconnect_blocked = false
 	_host_supports_ping = false
 	_probe_deadline_msec = 0
-	_last_host_rx_msec = Time.get_ticks_msec()
+	var now := Time.get_ticks_msec()
+	_last_host_rx_msec = now
+	_connect_started_msec = now
 	var peer := ENetMultiplayerPeer.new()
 	var result := peer.create_client(_remote_address, _remote_port)
 	if result != OK:
@@ -335,12 +355,14 @@ func leave() -> void:
 	_campaign_optional_rules.clear()
 	_campaign_supplements.clear()
 	_table_seats.clear()
+	_known_npcs.clear()
 	_since_seq = 0
 	_reconnect_claims.clear()
 	_expected_campaign_id = ""
 	_socket_lost = false
 	_reconnect_blocked = false
 	_host_supports_ping = false
+	_connect_started_msec = -1
 	_probe_deadline_msec = 0
 	_last_host_rx_msec = 0
 
@@ -354,6 +376,7 @@ func _close_peer() -> void:
 	_player_to_peer.clear()
 	_handshaken = false
 	_probe_deadline_msec = 0
+	_connect_started_msec = -1
 
 
 func is_connected_to_table() -> bool:
@@ -409,6 +432,13 @@ func table_seats() -> Array:
 	return _table_seats.duplicate(true)
 
 
+## NPCs the GM has explicitly marked "Known to players" (portrait, name, GM notes).
+func known_npcs() -> Array:
+	if _session != null:
+		return _session.known_npcs_public()
+	return _known_npcs.duplicate(true)
+
+
 ## Player ids currently connected. Host side; the GM's own seat is not among
 ## them because the GM is not a peer of itself.
 func connected_players() -> Array:
@@ -460,13 +490,19 @@ func poll() -> void:
 		else:
 			_handle_as_client(message)
 
-	if _role == Role.PLAYER and is_connected_to_table() and _host_supports_ping:
+	if _role == Role.PLAYER and _peer != null and not _socket_lost and not _reconnect_blocked:
 		var now := Time.get_ticks_msec()
-		if _probe_deadline_msec > 0:
-			if now >= _probe_deadline_msec:
-				_expire_stale_connection()
-		elif _last_host_rx_msec > 0 and now - _last_host_rx_msec >= FOREGROUND_PROBE_INTERVAL_MS:
-			probe_connection()
+		if is_connected_to_table():
+			if _host_supports_ping:
+				if _probe_deadline_msec > 0:
+					if now >= _probe_deadline_msec:
+						_expire_stale_connection()
+				elif _last_host_rx_msec > 0 and now - _last_host_rx_msec >= FOREGROUND_PROBE_INTERVAL_MS:
+					probe_connection()
+		elif _connect_started_msec >= 0 and now - _connect_started_msec >= connect_timeout_ms:
+			# Socket hung in CONNECTION_CONNECTING or lost its handshake packet
+			# (common right after mobile wake-up). Drop and let TableSession retry.
+			_expire_stale_connection()
 
 
 func _expire_stale_connection() -> void:
@@ -490,15 +526,19 @@ func send_roll(roll: Dictionary) -> void:
 	_send_to_host({"kind": MSG_ROLL, "roll": roll})
 
 
-## Push the state of the fight to everyone.
+## Push each connected player their own scoped view of the fight.
 ##
-## Host side. Sent whole rather than diffed -- see round_updated.
+## Players never see NPCs, other combatants, or initiative order -- only the
+## current round/phase and their own controlled combatants.
 func send_round(round_data: Dictionary) -> void:
 	if _role != Role.GM:
 		push_error("EnetTransport.send_round is the host's job")
 		return
-	var public_round := ActionRound.from_dict(round_data).to_public_dict() if not round_data.is_empty() else {}
-	_send_to_peer(MultiplayerPeer.TARGET_PEER_BROADCAST, {"kind": MSG_ROUND, "round": public_round})
+	var round_obj: ActionRound = ActionRound.from_dict(round_data) if not round_data.is_empty() else null
+	for peer_id in _peer_to_player:
+		var pid := String(_peer_to_player[peer_id])
+		var scoped: Dictionary = round_obj.to_player_dict(pid) if round_obj != null else {}
+		_send_to_peer(int(peer_id), {"kind": MSG_ROUND, "round": scoped})
 	send_roster()
 
 
@@ -507,6 +547,7 @@ func send_roster() -> void:
 		_send_to_peer(MultiplayerPeer.TARGET_PEER_BROADCAST, {
 			"kind": MSG_ROSTER,
 			"seats": _session.public_seats(connected_players()),
+			"known_npcs": _session.known_npcs_public(),
 			"optional_rules": _session.get_campaign_optional_rules(),
 			"supplements": _session.get_campaign_supplements(),
 		})
@@ -525,7 +566,7 @@ func send_attack(attack: Dictionary, to_player_id: String) -> void:
 	_session.queue_attack(attack, to_player_id)
 	var target := AlternityNum.as_int(_player_to_peer.get(to_player_id, 0))
 	if target > 0:
-		_send_to_peer(target, {"kind": MSG_ATTACK, "attack": attack})
+		_send_to_peer(target, {"kind": MSG_ATTACK, "attack": _session.sanitize_attack_for_player(attack)})
 
 
 ## Report what an attack did to this character.
@@ -634,6 +675,22 @@ func dismiss_check(check_id: String) -> void:
 	_send_to_host({"kind": MSG_CHECK_DISMISS, "check_id": check_id})
 
 
+## Ask the GM to approve (or cancel) a manual durability change on this hero.
+func request_durability_change(request: Dictionary) -> void:
+	if _role == Role.GM:
+		return
+	_send_to_host({"kind": MSG_DURABILITY_REQUEST, "request": request})
+
+
+## Host side: tell one player the outcome of a manual durability request.
+func send_durability_ruling(ruling: Dictionary, to_player_id: String) -> void:
+	if _role != Role.GM or to_player_id.is_empty():
+		return
+	var target := AlternityNum.as_int(_player_to_peer.get(to_player_id, 0))
+	if target > 0:
+		_send_to_peer(target, {"kind": MSG_DURABILITY_RULING, "ruling": ruling})
+
+
 ## Answer a request, or call for a check unprompted.
 ##
 ## Host side. `to_player_id` empty means the whole table, which is only
@@ -712,7 +769,8 @@ func _deliver(event: Dictionary) -> void:
 	if typeof(payload) == TYPE_DICTIONARY:
 		to = String(payload.get("to", ""))
 
-	var message := {"kind": MSG_EVENT, "event": CampaignSession.public_event(event)}
+	var projected := _session.project_public_event(event) if _session != null else CampaignSession.public_event(event)
+	var message := {"kind": MSG_EVENT, "event": projected}
 	if to.is_empty():
 		_send_to_peer(MultiplayerPeer.TARGET_PEER_BROADCAST, message)
 		return
@@ -809,6 +867,13 @@ func _handle_as_host(from_peer: int, message: Dictionary) -> void:
 			var check_id := String(message.get("check_id", ""))
 			if _session.resolve_called_check(check_id, player_id):
 				check_dismissed.emit(player_id, check_id)
+		MSG_DURABILITY_REQUEST:
+			var player_id := String(_peer_to_player.get(from_peer, ""))
+			if player_id.is_empty():
+				return
+			var req: Dictionary = message.get("request", {}).duplicate(true) if typeof(message.get("request")) == TYPE_DICTIONARY else {}
+			req["player_id"] = player_id
+			durability_change_requested.emit(player_id, req)
 		MSG_CHARACTER:
 			var player_id := String(_peer_to_player.get(from_peer, ""))
 			if player_id.is_empty() or _session == null:
@@ -906,12 +971,13 @@ func _handle_hello(from_peer: int, message: Dictionary) -> void:
 		"optional_rules": _session.get_campaign_optional_rules(),
 		"supplements": _session.get_campaign_supplements(),
 		"seats": _session.public_seats(connected_players()),
+		"known_npcs": _session.known_npcs_public(),
 		# Current state belongs in the welcome, not in a later broadcast. A
 		# returning player is not fully reconnected until they know the fight the
-		# GM is currently running.
-		"round": ActionRound.from_dict(_session.current_round()).to_public_dict() if not _session.current_round().is_empty() else {},
+		# GM is currently running (scoped to their own controlled combatants).
+		"round": ActionRound.from_dict(_session.current_round()).to_player_dict(player_id) if not _session.current_round().is_empty() else {},
 		"pending_checks": _session.pending_checks_for(player_id),
-		"pending_attacks": _session.pending_attacks_for(player_id, true),
+		"pending_attacks": _sanitize_pending_attacks(_session.pending_attacks_for(player_id, true)),
 		"supports_ping": true,
 	})
 
@@ -959,6 +1025,16 @@ static func chunk_replay_events(events: Array, max_bytes: int = MAX_REPLAY_CHUNK
 func _send_replay(peer_id: int, events: Array) -> void:
 	for chunk in chunk_replay_events(events):
 		_send_to_peer(peer_id, {"kind": MSG_REPLAY, "events": chunk})
+
+
+func _sanitize_pending_attacks(attacks: Array) -> Array:
+	if _session == null:
+		return attacks
+	var out: Array = []
+	for atk in attacks:
+		if typeof(atk) == TYPE_DICTIONARY:
+			out.append(_session.sanitize_attack_for_player(atk))
+	return out
 
 
 ## Turn what a client addressed a line to into a seat id.
@@ -1036,9 +1112,15 @@ func _handle_as_client(message: Dictionary) -> void:
 				_campaign_optional_rules = message["optional_rules"].duplicate(true)
 			if message.get("supplements") is Dictionary:
 				_campaign_supplements = message["supplements"].duplicate(true)
+			var changed_any := false
 			var seats = message.get("seats", [])
 			if seats is Array:
 				_table_seats = seats.duplicate(true)
+				changed_any = true
+			if message.has("known_npcs") and message.get("known_npcs") is Array:
+				_known_npcs = (message["known_npcs"] as Array).duplicate(true)
+				changed_any = true
+			if changed_any:
 				roster_changed.emit()
 		MSG_TABLE_INFO:
 			if AlternityNum.as_int(message.get("protocol", 0)) != PROTOCOL_VERSION:
@@ -1076,10 +1158,13 @@ func _handle_as_client(message: Dictionary) -> void:
 			_campaign_supplements = table_supps.duplicate(true) if typeof(table_supps) == TYPE_DICTIONARY else {}
 			var s_list = message.get("seats", [])
 			_table_seats = s_list.duplicate(true) if typeof(s_list) == TYPE_ARRAY else []
+			var k_list = message.get("known_npcs", [])
+			_known_npcs = k_list.duplicate(true) if typeof(k_list) == TYPE_ARRAY else []
 			_host_supports_ping = bool(message.get("supports_ping", false))
 			_socket_lost = false
 			_reconnect_blocked = false
 			_handshaken = true
+			_connect_started_msec = -1
 			player_connected.emit(_local_player_id, bool(message.get("is_reconnect", false)))
 			var round_data = message.get("round", {})
 			if typeof(round_data) == TYPE_DICTIONARY:
@@ -1137,6 +1222,11 @@ func _handle_as_client(message: Dictionary) -> void:
 			if typeof(check) != TYPE_DICTIONARY:
 				return
 			check_ruled.emit(check)
+		MSG_DURABILITY_RULING:
+			var ruling = message.get("ruling", {})
+			if typeof(ruling) != TYPE_DICTIONARY:
+				return
+			durability_change_ruled.emit(ruling)
 		MSG_EVENT:
 			var event = message.get("event", {})
 			if typeof(event) != TYPE_DICTIONARY:

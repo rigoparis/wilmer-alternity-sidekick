@@ -12,6 +12,8 @@ extends SheetTab
 ##
 
 const DETAIL_ROUTE := preload("res://scenes/ui/routes/skill_detail_route.tscn")
+const TARGET_PICK_ROUTE := preload("res://scenes/ui/routes/target_pick_route.tscn")
+const SummaryCompanionsSection := preload("res://scripts/ui/tabs/summary/summary_companions_section.gd")
 const ICON_ROLL := preload("res://assets/dice-d20.svg")
 const ABILITIES := ["STR", "DEX", "CON", "INT", "WIL", "PER"]
 
@@ -19,6 +21,10 @@ const ABILITIES := ["STR", "DEX", "CON", "INT", "WIL", "PER"]
 const TRACKS := ["stun", "wound", "mortal", "fatigue"]
 
 var _damage_trackers: Dictionary = {}
+var _pending_damage_host: Container
+var _fx_energy_tracker: DamageTrack
+var _fx_pending_host: Container
+var _combat_section: Control
 var _shield_host: Container
 var _recovery_host: Container
 var _last_resorts_tracker: DamageTrack
@@ -34,8 +40,16 @@ func watched_sections() -> Array:
 
 
 func unbind() -> void:
+	if ctx != null and ctx.table != null:
+		if ctx.table.durability_request_changed.is_connected(_on_durability_request_changed):
+			ctx.table.durability_request_changed.disconnect(_on_durability_request_changed)
+		if ctx.table.fx_energy_request_changed.is_connected(_on_fx_energy_request_changed):
+			ctx.table.fx_energy_request_changed.disconnect(_on_fx_energy_request_changed)
 	super.unbind()
 	_damage_trackers.clear()
+	_pending_damage_host = null
+	_fx_energy_tracker = null
+	_fx_pending_host = null
 	_shield_host = null
 	_recovery_host = null
 	_last_resorts_tracker = null
@@ -46,6 +60,9 @@ func unbind() -> void:
 
 func _rebuild() -> void:
 	_damage_trackers.clear()
+	_pending_damage_host = null
+	_fx_energy_tracker = null
+	_fx_pending_host = null
 	_shield_host = null
 	_recovery_host = null
 	_last_resorts_tracker = null
@@ -83,13 +100,48 @@ func _can_update_damage_in_place(sections: PackedStringArray) -> bool:
 	return true
 
 
+func _effective_damage_state() -> Dictionary:
+	var raw := ctx.doc.raw() if (ctx != null and ctx.doc != null) else {}
+	var damage: Dictionary = raw.get("damage", {}) if typeof(raw.get("damage")) == TYPE_DICTIONARY else {}
+	var temp_dur: Dictionary = raw.get("temporary_durability", {}) if typeof(raw.get("temporary_durability")) == TYPE_DICTIONARY else {}
+	if ctx != null and ctx.table != null and ctx.table.has_pending_durability_request():
+		var req: Dictionary = ctx.table.pending_durability_request
+		var req_dmg = req.get("after_damage", {})
+		var req_temp = req.get("after_temp", {})
+		return {
+			"damage": (req_dmg as Dictionary).duplicate(true) if typeof(req_dmg) == TYPE_DICTIONARY else damage.duplicate(true),
+			"temp": (req_temp as Dictionary).duplicate(true) if typeof(req_temp) == TYPE_DICTIONARY else temp_dur.duplicate(true),
+		}
+	return {
+		"damage": damage.duplicate(true),
+		"temp": temp_dur.duplicate(true),
+	}
+
+
+func _on_durability_request_changed() -> void:
+	if not is_visible_in_tree() or _damage_trackers.is_empty():
+		return
+	_update_damage_in_place()
+
+
+func _on_fx_energy_request_changed() -> void:
+	if not is_visible_in_tree():
+		return
+	SummarySkillsFxSection.sync_fx_tracker(_fx_energy_tracker, _fx_pending_host, ctx)
+	layout_changed.emit()
+
+
 func _update_damage_in_place() -> void:
 	if ctx == null or ctx.doc == null:
 		return
 	var raw := ctx.doc.raw()
-	var damage: Dictionary = raw.get("damage", {})
-	var temp_dur: Dictionary = raw.get("temporary_durability", {})
+	var effective := _effective_damage_state()
+	var damage: Dictionary = effective.get("damage", {})
+	var temp_dur: Dictionary = effective.get("temp", {})
 	var temp_source := String(temp_dur.get("source", ""))
+
+	if _pending_damage_host != null and is_instance_valid(_pending_damage_host):
+		_render_pending_damage(_pending_damage_host)
 
 	for track in TRACKS:
 		var tracker: DamageTrack = _damage_trackers.get(track)
@@ -101,15 +153,16 @@ func _update_damage_in_place() -> void:
 			var temp_used := AlternityNum.as_int(temp_dur.get(track, 0))
 			tracker.set_temp(temp_used, temp_max, temp_source)
 
+	var committed_damage: Dictionary = raw.get("damage", {})
 	var recovery_state := [
-		AlternityNum.as_int(damage.get("fatigue", 0)),
-		AlternityNum.as_int(damage.get("wound", 0)),
-		AlternityNum.as_int(damage.get("mortal", 0))
+		AlternityNum.as_int(committed_damage.get("fatigue", 0)),
+		AlternityNum.as_int(committed_damage.get("wound", 0)),
+		AlternityNum.as_int(committed_damage.get("mortal", 0))
 	]
 	if _recovery_host != null and is_instance_valid(_recovery_host):
 		if _rendered_recovery_damage != recovery_state:
 			_rendered_recovery_damage = recovery_state
-			_render_recovery(_recovery_host, damage)
+			_render_recovery(_recovery_host, committed_damage)
 
 	var used_resorts := AlternityNum.as_int(raw.get("last_resorts_used", 0))
 	if _last_resorts_tracker != null and is_instance_valid(_last_resorts_tracker):
@@ -117,7 +170,7 @@ func _update_damage_in_place() -> void:
 			_last_resorts_tracker.set_value(used_resorts)
 
 	if _shield_host != null and is_instance_valid(_shield_host):
-		_render_shield(_shield_host, raw.get("temporary_durability", {}))
+		_render_shield(_shield_host, temp_dur)
 		layout_changed.emit()
 
 	var rebought := AlternityNum.as_int(raw.get("last_resorts_rebought", 0))
@@ -131,6 +184,11 @@ func _update_damage_in_place() -> void:
 
 
 func build(container: Container) -> void:
+	if ctx != null and ctx.table != null:
+		if not ctx.table.durability_request_changed.is_connected(_on_durability_request_changed):
+			ctx.table.durability_request_changed.connect(_on_durability_request_changed)
+		if not ctx.table.fx_energy_request_changed.is_connected(_on_fx_energy_request_changed):
+			ctx.table.fx_energy_request_changed.connect(_on_fx_energy_request_changed)
 	var summary := ctx.doc.summary()
 	_rendered_action_check_step = AlternityNum.as_int(summary.get("action_check", {}).get("step", -999), -999)
 
@@ -142,10 +200,14 @@ func build(container: Container) -> void:
 		_build_core_panel(left, summary)
 		SummarySkillsFxSection.build_skills(left, ctx, _roll_skill, _open_detail)
 		SummarySkillsFxSection.build_psionics(left, ctx, _roll_skill, _open_detail)
-		SummarySkillsFxSection.build_fx(left, ctx, _roll_skill, _open_detail)
+		var fx_refs := SummarySkillsFxSection.build_fx(left, ctx, _roll_skill, _open_detail, func(): save_requested.emit())
+		_fx_energy_tracker = fx_refs.get("tracker") as DamageTrack
+		_fx_pending_host = fx_refs.get("pending_host") as Container
 
 		_build_damage(right, summary)
-		SummaryCombatSection.build(right, ctx, summary, _roll_skill)
+		SummaryCombatSection.build(right, ctx, summary, _roll_skill, _attack_with_weapon)
+		_combat_section = right.get_child(right.get_child_count() - 1) as Control if right.get_child_count() > 0 else null
+		SummaryCompanionsSection.build(right, ctx, func(): save_requested.emit())
 		SummaryTraitsSection.build_perks_flaws(right, ctx)
 		SummaryTraitsSection.build_cybertech(right, ctx)
 		SummaryTraitsSection.build_mutations(right, ctx, _open_mutation_detail)
@@ -154,10 +216,14 @@ func build(container: Container) -> void:
 	else:
 		_build_core_panel(container, summary)
 		_build_damage(container, summary)
-		SummaryCombatSection.build(container, ctx, summary, _roll_skill)
+		SummaryCombatSection.build(container, ctx, summary, _roll_skill, _attack_with_weapon)
+		_combat_section = container.get_child(container.get_child_count() - 1) as Control if container.get_child_count() > 0 else null
+		SummaryCompanionsSection.build(container, ctx, func(): save_requested.emit())
 		SummarySkillsFxSection.build_skills(container, ctx, _roll_skill, _open_detail)
 		SummarySkillsFxSection.build_psionics(container, ctx, _roll_skill, _open_detail)
-		SummarySkillsFxSection.build_fx(container, ctx, _roll_skill, _open_detail)
+		var fx_refs := SummarySkillsFxSection.build_fx(container, ctx, _roll_skill, _open_detail, func(): save_requested.emit())
+		_fx_energy_tracker = fx_refs.get("tracker") as DamageTrack
+		_fx_pending_host = fx_refs.get("pending_host") as Container
 		SummaryTraitsSection.build_perks_flaws(container, ctx)
 		SummaryTraitsSection.build_cybertech(container, ctx)
 		SummaryTraitsSection.build_mutations(container, ctx, _open_mutation_detail)
@@ -166,6 +232,10 @@ func build(container: Container) -> void:
 
 	_build_active_fx(container)
 	_build_notes(container)
+
+
+func combat_section_control() -> Control:
+	return _combat_section if (_combat_section != null and is_instance_valid(_combat_section)) else null
 
 
 func _build_active_fx(container: Container) -> void:
@@ -380,17 +450,24 @@ func _build_damage(container: Container, summary: Dictionary) -> void:
 	var rules: AlternityRules = ctx.rules
 	var palette := ctx.palette
 	var durability: Dictionary = summary.get("durability", {})
-	var damage: Dictionary = doc.raw().get("damage", {})
+	var committed_damage: Dictionary = doc.raw().get("damage", {})
+	var effective := _effective_damage_state()
+	var damage: Dictionary = effective.get("damage", committed_damage)
+	var temp_dur: Dictionary = effective.get("temp", {})
 
 	var box := Widgets.section(container, "Damage", palette)
+
+	_pending_damage_host = VBoxContainer.new()
+	_pending_damage_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_child(_pending_damage_host)
+	_render_pending_damage(_pending_damage_host)
 
 	_shield_host = VBoxContainer.new()
 	_shield_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_child(_shield_host)
-	_render_shield(_shield_host, doc.raw().get("temporary_durability", {}))
+	_render_shield(_shield_host, temp_dur)
 
 	_damage_trackers.clear()
-	var temp_dur: Dictionary = doc.raw().get("temporary_durability", {})
 	var temp_source := String(temp_dur.get("source", ""))
 	var dazed_enabled := rules.optional_rule_enabled(doc.raw(), "dazed")
 	for track in TRACKS:
@@ -417,6 +494,13 @@ func _build_damage(container: Container, summary: Dictionary) -> void:
 			temp_source
 		)
 		tracker.value_changed.connect(func(value: int):
+			if ctx != null and ctx.table != null and ctx.table.is_connected_to_table():
+				var cur_eff := _effective_damage_state()
+				var proposed_dmg: Dictionary = cur_eff.get("damage", {}).duplicate(true)
+				var proposed_temp: Dictionary = cur_eff.get("temp", {}).duplicate(true)
+				proposed_dmg[track] = value
+				ctx.table.request_durability_change(proposed_dmg, proposed_temp)
+				return
 			doc.apply([CharacterDoc.DAMAGE], func(c):
 				var tracks: Dictionary = c.get("damage", {})
 				tracks[track] = value
@@ -424,6 +508,15 @@ func _build_damage(container: Container, summary: Dictionary) -> void:
 				rules.clamp_trackers(c))
 			save_requested.emit())
 		tracker.temp_value_changed.connect(func(value: int):
+			if ctx != null and ctx.table != null and ctx.table.is_connected_to_table():
+				var cur_eff := _effective_damage_state()
+				var proposed_dmg: Dictionary = cur_eff.get("damage", {}).duplicate(true)
+				var proposed_temp: Dictionary = cur_eff.get("temp", {}).duplicate(true)
+				if proposed_temp.is_empty():
+					return
+				proposed_temp[track] = value
+				ctx.table.request_durability_change(proposed_dmg, proposed_temp)
+				return
 			doc.apply([CharacterDoc.DAMAGE], func(c: Dictionary):
 				var t_dur: Dictionary = c.get("temporary_durability", {})
 				if t_dur.is_empty():
@@ -448,7 +541,54 @@ func _build_damage(container: Container, summary: Dictionary) -> void:
 	_recovery_host = VBoxContainer.new()
 	_recovery_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	box.add_child(_recovery_host)
-	_render_recovery(_recovery_host, damage)
+	_render_recovery(_recovery_host, committed_damage)
+
+
+func _render_pending_damage(container: Container) -> void:
+	for child in container.get_children():
+		child.hide()
+		child.queue_free()
+	if ctx == null or ctx.table == null or not ctx.table.has_pending_durability_request():
+		return
+	var req: Dictionary = ctx.table.pending_durability_request
+	var summary_text := String(req.get("summary", "Durability change")).strip_edges()
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.add_theme_stylebox_override("panel", Widgets.flat_style(ctx.palette.surface_soft, ctx.palette.warning, 6))
+	container.add_child(card)
+
+	var margin := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, Widgets.GAP_ROW)
+	card.add_child(margin)
+
+	var row := HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("separation", Widgets.GAP_ROW)
+	margin.add_child(row)
+
+	var lbl := Widgets.text(
+		row,
+		"Waiting for GM approval: %s" % summary_text,
+		ctx.palette,
+		Widgets.FONT_CAPTION,
+		ctx.palette.warning
+	)
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.custom_minimum_size = Vector2(1, 0)
+
+	var cancel_btn := Button.new()
+	cancel_btn.name = "CancelDurabilityRequestButton"
+	cancel_btn.text = "Cancel"
+	cancel_btn.custom_minimum_size = Vector2(72, 30)
+	cancel_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	cancel_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	cancel_btn.pressed.connect(func():
+		if ctx != null and ctx.table != null:
+			ctx.table.cancel_durability_request())
+	row.add_child(cancel_btn)
 
 
 ## Compact header banner for active temporary durability (boxes are appended inline onto each DamageTrack).
@@ -498,6 +638,10 @@ func _render_shield(container: Container, temp: Dictionary) -> void:
 	dismiss_btn.tooltip_text = "Dismiss temporary durability (e.g. at end of scene)."
 	dismiss_btn.custom_minimum_size = Vector2(70, 28)
 	dismiss_btn.pressed.connect(func():
+		if ctx != null and ctx.table != null and ctx.table.is_connected_to_table():
+			var cur_eff := _effective_damage_state()
+			ctx.table.request_durability_change(cur_eff.get("damage", {}), {})
+			return
 		doc.apply([CharacterDoc.DAMAGE], func(c: Dictionary):
 			ctx.rules.fx.clear_temporary_durability(c)
 		)
@@ -739,6 +883,89 @@ func _roll_skill(skill: Dictionary) -> void:
 	if ctx == null or ctx.checks == null or ctx.doc == null:
 		return
 	await ctx.checks.run(ctx.doc, skill)
+	if is_instance_valid(self):
+		save_requested.emit()
+
+
+func _attack_with_weapon(form: Dictionary, skill: Dictionary) -> void:
+	if ctx == null or ctx.checks == null or ctx.doc == null:
+		return
+	# Thrown weapons use the dedicated STR-based ThrowSetupRoute (which already
+	# includes Object/Weapon, Aiming Point with Players|NPCs tabs, STR Distance,
+	# Situational Modifiers, and post-roll Table P20 Accuracy / Scatter).
+	if bool(form.get("thrown", false)) or AlternityNum.as_int(skill.get("id", -1), -1) == AlternityRulesCombat.SKILL_THROW:
+		await ctx.checks.run(ctx.doc, skill, "", "", String(form.get("item_id", "")))
+		if is_instance_valid(self):
+			save_requested.emit()
+		return
+	var weapon_name := String(form.get("name", "Attack"))
+	var target_id := ""
+	var target_name := ""
+
+	var player_targets: Array = []
+	var npc_targets: Array = []
+	var allow_unnamed := false
+
+	# NpcChecks carries the GM's CampaignSession; player sheets read from TableSession.
+	var gm_session = ctx.checks.get("session")
+	if gm_session is CampaignSession:
+		var sess: CampaignSession = gm_session
+		for seat in sess.public_seats():
+			if bool(seat.get("is_gm", false)) or bool(seat.get("is_npc", false)):
+				continue
+			var hero := String(seat.get("character_name", "")).strip_edges()
+			if not hero.is_empty():
+				player_targets.append({
+					"id": String(seat.get("player_id", "")),
+					"name": hero,
+					"subtitle": String(seat.get("player_name", "")),
+				})
+		for nid in sess.npcs:
+			npc_targets.append({
+				"id": String(nid),
+				"name": String(sess.npcs[nid].get("hero_name", "NPC")),
+				"subtitle": "Campaign NPC",
+			})
+	elif ctx.table != null and ctx.table.transport != null:
+		allow_unnamed = true
+		for seat in ctx.table.transport.table_seats():
+			if bool(seat.get("is_gm", false)) or bool(seat.get("is_npc", false)):
+				continue
+			var hero := String(seat.get("character_name", "")).strip_edges()
+			if not hero.is_empty():
+				player_targets.append({
+					"id": String(seat.get("player_id", "")),
+					"name": hero,
+					"subtitle": String(seat.get("player_name", "")),
+				})
+		for kn in ctx.table.transport.known_npcs():
+			if typeof(kn) != TYPE_DICTIONARY:
+				continue
+			npc_targets.append({
+				"id": String(kn.get("npc_id", "")),
+				"name": String(kn.get("name", "NPC")),
+				"subtitle": "Known NPC",
+			})
+
+	if ctx.router != null and (not player_targets.is_empty() or not npc_targets.is_empty() or allow_unnamed):
+		var chosen = await ctx.router.push(TARGET_PICK_ROUTE, {
+			"palette": ctx.palette,
+			"title": "Attack with %s" % weapon_name,
+			"subtitle": "Choose target (Players or NPCs)  ·  Damage %s" % String(form.get("damage", "-")),
+			"player_targets": player_targets,
+			"npc_targets": npc_targets,
+			"allow_unnamed_npc": allow_unnamed,
+			"allow_no_target": true,
+		})
+		if not is_instance_valid(self) or typeof(chosen) != TYPE_DICTIONARY:
+			return
+		target_id = String(chosen.get("id", ""))
+		target_name = String(chosen.get("name", ""))
+
+	var label_override := weapon_name
+	if not target_name.is_empty():
+		label_override = "%s → %s" % [weapon_name, target_name]
+	await ctx.checks.run(ctx.doc, skill, target_id, label_override)
 	if is_instance_valid(self):
 		save_requested.emit()
 

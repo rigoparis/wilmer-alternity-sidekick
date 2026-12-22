@@ -10,6 +10,7 @@ extends SheetTab
 
 const DETAIL_ROUTE := preload("res://scenes/ui/routes/skill_detail_route.tscn")
 const CUSTOM_SKILL_ROUTE := preload("res://scenes/ui/routes/custom_skill_route.tscn")
+const TRACK_TERRAINS_ROUTE := preload("res://scenes/ui/routes/track_terrains_route.tscn")
 const CONFIRM_ROUTE := preload("res://scenes/ui/routes/confirm_route.tscn")
 
 var _budget_host: Container
@@ -463,8 +464,79 @@ func _group_selected_skills(rows: Array) -> Dictionary:
 ## budget and the catalog: the budget is a creation-time question, the catalog a
 ## shopping one, and the tracker the only part of the tab used mid-session. The
 ## Skills tab itself has no such resource.
-func _build_trackers(_container: Container) -> void:
-	pass
+func _build_trackers(container: Container) -> void:
+	if picker_mode() != SkillPicker.Mode.NORMAL or ctx == null or ctx.rules == null or ctx.doc == null:
+		return
+	var raw := ctx.doc.raw()
+	var slots: int = ctx.rules.track.terrain_slots(raw)
+	if slots <= 0:
+		return
+	var terrains: Array = ctx.rules.track.terrains_of(raw)
+	var edit_btn := Button.new()
+	edit_btn.name = "EditTrackTerrainsButton"
+	edit_btn.text = "Edit Terrains"
+	edit_btn.custom_minimum_size = Vector2(0, 34)
+	edit_btn.clip_text = false
+	edit_btn.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	Widgets.apply_button_style(edit_btn, ctx.palette.surface_soft, ctx.palette.accent, 6)
+	edit_btn.add_theme_color_override("font_color", ctx.palette.accent)
+	edit_btn.pressed.connect(_open_track_terrains_dialog)
+
+	var box := Widgets.section_with_action(
+		container,
+		"Track Terrains (%d / %d)" % [terrains.size(), slots],
+		edit_btn,
+		ctx.palette
+	)
+	if terrains.is_empty():
+		var empty_lbl := Widgets.text(
+			box,
+			"Choose %d terrain type%s for your Investigate–track repertoire (-1 step in repertoire, +1 outside; PHB p. 94)." % [
+				slots, "" if slots == 1 else "s"
+			],
+			ctx.palette,
+			Widgets.FONT_CAPTION,
+			ctx.palette.accent
+		)
+		empty_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		empty_lbl.custom_minimum_size = Vector2(1, 0)
+	else:
+		var names: PackedStringArray = []
+		for t in terrains:
+			names.append(String(t))
+		var list_lbl := Widgets.text(box, ", ".join(names), ctx.palette, Widgets.FONT_DETAIL)
+		list_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		list_lbl.custom_minimum_size = Vector2(1, 0)
+		if terrains.size() < slots:
+			var rem := slots - terrains.size()
+			var more_lbl := Widgets.text(
+				box,
+				"%d more terrain slot%s available from your Track rank." % [rem, "" if rem == 1 else "s"],
+				ctx.palette,
+				Widgets.FONT_CAPTION,
+				ctx.palette.accent
+			)
+			more_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			more_lbl.custom_minimum_size = Vector2(1, 0)
+
+
+func _open_track_terrains_dialog() -> void:
+	if ctx == null or ctx.router == null or ctx.doc == null or ctx.rules == null:
+		return
+	var raw := ctx.doc.raw()
+	var slots: int = ctx.rules.track.terrain_slots(raw)
+	if slots <= 0:
+		return
+	var chosen = await ctx.router.push(TRACK_TERRAINS_ROUTE, {
+		"palette": ctx.palette,
+		"slots": slots,
+		"terrains": ctx.rules.track.terrains_of(raw),
+	})
+	if not is_instance_valid(self) or typeof(chosen) != TYPE_ARRAY:
+		return
+	ctx.doc.apply([CharacterDoc.SKILLS], func(c):
+		ctx.rules.track.set_terrains(c, chosen))
+	save_requested.emit()
 
 
 func _build_budget(container: Container) -> void:

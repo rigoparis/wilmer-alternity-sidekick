@@ -48,6 +48,16 @@ static func format_player(event: Dictionary, actor_name: String, target_name: St
 			if reason.is_empty():
 				return "%s received the %s %s (GM-given)" % [actor_name, kind_label, opt_name]
 			return "%s received the %s %s (GM-given -- %s)" % [actor_name, kind_label, opt_name, reason]
+		CampaignSession.EVENT_DAMAGE_CHANGE:
+			var summary := String(payload.get("summary", "durability updated")).strip_edges()
+			if String(payload.get("source", "")) == "gm":
+				return "GM updated %s's durability: %s" % [actor_name, summary]
+			return "%s updated durability: %s" % [actor_name, summary]
+		CampaignSession.EVENT_FX_ENERGY_CHANGE:
+			var fx_summary := String(payload.get("summary", "FX energy updated")).strip_edges()
+			if String(payload.get("source", "")) == "gm":
+				return "GM updated %s's FX energy: %s" % [actor_name, fx_summary]
+			return "%s updated FX energy: %s" % [actor_name, fx_summary]
 	return String(event.get("kind", ""))
 
 
@@ -101,6 +111,16 @@ static func format_gm(event: Dictionary, actor_name: String, resolve_name: Calla
 			if reason.is_empty():
 				return "%s  %s given %s: %s (GM-given)" % [stamp, actor_name, kind_label, opt_name]
 			return "%s  %s given %s: %s (GM-given -- %s)" % [stamp, actor_name, kind_label, opt_name, reason]
+		CampaignSession.EVENT_DAMAGE_CHANGE:
+			var summary := String(payload.get("summary", "durability updated")).strip_edges()
+			if String(payload.get("source", "")) == "gm":
+				return "%s  GM updated %s's durability: %s" % [stamp, actor_name, summary]
+			return "%s  %s updated durability: %s (approved)" % [stamp, actor_name, summary]
+		CampaignSession.EVENT_FX_ENERGY_CHANGE:
+			var fx_summary := String(payload.get("summary", "FX energy updated")).strip_edges()
+			if String(payload.get("source", "")) == "gm":
+				return "%s  GM updated %s's FX energy: %s" % [stamp, actor_name, fx_summary]
+			return "%s  %s updated FX energy: %s (approved)" % [stamp, actor_name, fx_summary]
 	return "%s  %s: %s" % [stamp, kind, actor_name]
 
 

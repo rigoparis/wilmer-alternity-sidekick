@@ -553,6 +553,12 @@ func _handle_app_resumed(force: bool) -> void:
 	var away_ms := Time.get_ticks_msec() - _backgrounded_at_msec if _backgrounded_at_msec > 0 else 0
 	_backgrounded_at_msec = 0
 	if table == null:
+		# If the player was seated at a table (did not explicitly Leave) and the
+		# app resumed without an active TableSession (e.g. after mobile suspension
+		# or screen teardown), automatically rejoin that table.
+		if (force or away_ms >= 1_000) and _gm == null and _table_join == null \
+			and identity != null and not identity.active_table().is_empty():
+			_resume_last_table()
 		return
 	if force or away_ms >= 1_000:
 		table.on_app_resumed()

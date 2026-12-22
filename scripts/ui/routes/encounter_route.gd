@@ -74,8 +74,21 @@ func _render() -> void:
 	_label(heading, fight.describe(), Widgets.FONT_SECTION_TITLE, true)
 	if fight.state == ActionRound.STATE_ROLLING:
 		_label(heading, "%d of %d ready" % [fight.combatants.size() - fight.awaiting_checks().size(), fight.combatants.size()])
+	elif fight.state == ActionRound.STATE_ACTIVE:
+		_build_phase_strip(heading, fight)
 	else:
-		_label(heading, "Amazing  /  Good  /  Ordinary  /  Marginal", Widgets.FONT_CAPTION)
+		_label(heading, "Round %d complete" % fight.number, Widgets.FONT_CAPTION)
+	if fight.state == ActionRound.STATE_ACTIVE and _controller.has_method("encounter_turn_controls"):
+		var current := fight.current_actor()
+		if not current.is_empty():
+			var turn_box := Widgets.section(_body, "Current turn", _palette)
+			turn_box.add_theme_constant_override("separation", 10)
+			_controller.encounter_turn_controls(turn_box)
+	if _controller.has_method("encounter_checks_controls"):
+		var checks_box := Widgets.section(_body, "Checks", _palette)
+		checks_box.name = "EncounterChecksSection"
+		checks_box.add_theme_constant_override("separation", 10)
+		_controller.encounter_checks_controls(checks_box)
 	var roster := Widgets.section(_body, "Participants" if fight.state == ActionRound.STATE_ROLLING else "Acting this phase", _palette)
 	roster.add_theme_constant_override("separation", 12)
 	if fight.state == ActionRound.STATE_ROLLING:
@@ -109,24 +122,36 @@ func _render() -> void:
 	size_hint_changed.emit()
 
 func _card(parent: Container, fight: ActionRound, entry: Dictionary) -> void:
+	var pid := String(entry.get("id", ""))
+	var is_current := fight.state == ActionRound.STATE_ACTIVE and String(fight.current_actor().get("id", "")) == pid
 	var panel := PanelContainer.new()
-	panel.add_theme_stylebox_override("panel", Widgets.flat_style(_palette.surface_soft, _palette.border, 8, true))
+	panel.add_theme_stylebox_override(
+		"panel",
+		Widgets.flat_style(_palette.surface_soft, _palette.accent if is_current else _palette.border, 8, true)
+	)
 	parent.add_child(panel)
 	var margin := MarginContainer.new()
 	for side in ["left", "right", "top", "bottom"]:
 		margin.add_theme_constant_override("margin_" + side, 10)
 	panel.add_child(margin)
+	var card_col := VBoxContainer.new()
+	card_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card_col.add_theme_constant_override("separation", 8)
+	margin.add_child(card_col)
 	var row := HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_theme_constant_override("separation", 12)
-	margin.add_child(row)
+	card_col.add_child(row)
 	var name_text := String(entry.get("name", "Character"))
+	var is_npc := String(entry.get("kind", "")) == ActionRound.KIND_NPC
+	var display_name := "%s (NPC)" % name_text if is_npc else name_text
 	PortraitView.add_to(row, String(entry.get("portrait", "")), name_text, _palette, 64)
 	var info := VBoxContainer.new()
 	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	info.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	info.add_theme_constant_override("separation", 6)
 	row.add_child(info)
-	_label(info, name_text, Widgets.FONT_SUBHEADING)
+	_label(info, display_name, Widgets.FONT_SUBHEADING, is_current)
 	var degree := String(entry.get("degree", ""))
 	var status := "Waiting for initiative" if degree.is_empty() else "Ready · " + String(ActionRound.PHASE_NAMES.get(degree, degree))
 	if bool(entry.get("manual", false)):
@@ -136,19 +161,24 @@ func _card(parent: Container, fight: ActionRound, entry: Dictionary) -> void:
 	elif bool(entry.get("pending_out", false)):
 		status = "Out after this phase"
 	elif fight.state == ActionRound.STATE_ACTIVE:
-		var pid := String(entry.get("id", ""))
 		var phase_st := fight.status_in_phase(pid, fight.phase())
 		var phase_desc := ""
-		if fight.current_actor().get("id", "") == pid:
-			phase_desc = "Acting now"
+		if is_current:
+			phase_desc = "Acting now (%s phase)" % fight.phase_name()
 		elif phase_st == ActionRound.STATUS_WAITING:
-			phase_desc = "Waiting to act"
+			phase_desc = "Waiting to act in %s phase" % fight.phase_name()
 		elif phase_st == ActionRound.STATUS_COMPLETED:
-			phase_desc = "Acted in %s" % fight.phase_name()
+			phase_desc = "Acted in %s phase" % fight.phase_name()
 		elif phase_st == ActionRound.STATUS_POSTPONED:
-			phase_desc = "Postponed in %s" % fight.phase_name()
+			phase_desc = "Postponed in %s phase" % fight.phase_name()
 		else:
-			phase_desc = "Not acting in %s" % fight.phase_name()
+			var next_p := fight.next_phase_for(pid)
+			if not next_p.is_empty():
+				phase_desc = "Table in %s phase · Next acts in %s" % [fight.phase_name(), next_p]
+			elif fight.actions_remaining(pid) <= 0:
+				phase_desc = "Table in %s phase · No actions left" % fight.phase_name()
+			else:
+				phase_desc = "Table in %s phase · Waiting" % fight.phase_name()
 
 		var rem := fight.actions_remaining(pid)
 		var opps := fight.opportunities_remaining(pid)
@@ -160,7 +190,56 @@ func _card(parent: Container, fight: ActionRound, entry: Dictionary) -> void:
 	elif fight.is_finished():
 		status = "Round complete"
 	_label(info, status)
+	if _controller.has_method("encounter_card_controls"):
+		var card_actions := HFlowContainer.new()
+		card_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		card_actions.add_theme_constant_override("h_separation", Widgets.GAP_TIGHT)
+		card_actions.add_theme_constant_override("v_separation", Widgets.GAP_TIGHT)
+		_controller.encounter_card_controls(card_actions, entry)
+		if card_actions.get_child_count() > 0:
+			card_col.add_child(card_actions)
+
+
+func _build_phase_strip(parent: Container, fight: ActionRound) -> void:
+	_label(parent, "Current table phase: %s" % fight.phase_name(), Widgets.FONT_SUBHEADING, true)
+	var strip := HFlowContainer.new()
+	strip.name = "EncounterPhaseStrip"
+	strip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	strip.add_theme_constant_override("h_separation", Widgets.GAP_TIGHT)
+	strip.add_theme_constant_override("v_separation", Widgets.GAP_TIGHT)
+	parent.add_child(strip)
+	for idx in ActionRound.PHASES.size():
+		var phase_id: String = ActionRound.PHASES[idx]
+		var is_active := idx == fight.phase_index
+		var is_past := idx < fight.phase_index
+		var pill := PanelContainer.new()
+		pill.add_theme_stylebox_override(
+			"panel",
+			Widgets.flat_style(
+				_palette.surface_soft if is_active else _palette.surface,
+				_palette.accent if is_active else _palette.border,
+				6,
+				is_active
+			)
+		)
+		strip.add_child(pill)
+		var pad := MarginContainer.new()
+		pad.add_theme_constant_override("margin_left", 10)
+		pad.add_theme_constant_override("margin_right", 10)
+		pad.add_theme_constant_override("margin_top", 4)
+		pad.add_theme_constant_override("margin_bottom", 4)
+		pill.add_child(pad)
+		var lbl := Label.new()
+		lbl.text = String(ActionRound.PHASE_NAMES.get(phase_id, phase_id))
+		lbl.add_theme_font_size_override("font_size", Widgets.FONT_CAPTION)
+		lbl.add_theme_color_override(
+			"font_color",
+			_palette.accent if is_active else (_palette.muted if is_past else _palette.text)
+		)
+		pad.add_child(lbl)
 
 
 func _label(parent: Container, text: String, font_size: int = Widgets.FONT_CAPTION, accent: bool = false) -> void:
-	Widgets.text(parent, text, _palette, font_size, _palette.accent if accent else _palette.text)
+	var lbl := Widgets.text(parent, text, _palette, font_size, _palette.accent if accent else _palette.text)
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.custom_minimum_size = Vector2(1, 0)

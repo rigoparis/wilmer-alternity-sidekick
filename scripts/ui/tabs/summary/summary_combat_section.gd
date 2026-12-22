@@ -9,7 +9,7 @@ extends RefCounted
 const ICON_ROLL := preload("res://assets/dice-d20.svg")
 
 
-static func build(container: Container, ctx: SheetContext, summary: Dictionary, on_roll: Callable = Callable()) -> void:
+static func build(container: Container, ctx: SheetContext, summary: Dictionary, on_roll: Callable = Callable(), on_attack: Callable = Callable()) -> void:
 	var palette := ctx.palette
 	var equipment: Dictionary = summary.get("equipment", {})
 
@@ -19,7 +19,7 @@ static func build(container: Container, ctx: SheetContext, summary: Dictionary, 
 		for form in attacks:
 			if typeof(form) != TYPE_DICTIONARY:
 				continue
-			_build_attack_card(box, form, ctx, on_roll)
+			_build_attack_card(box, form, ctx, on_roll, on_attack)
 
 	var defense_forms: Array = summary.get("fx_defense_forms", [])
 	if not defense_forms.is_empty():
@@ -80,11 +80,24 @@ static func _resolve_fx_skill(ctx: SheetContext, form: Dictionary) -> Dictionary
 	return {}
 
 
-static func _build_card_header(card: Container, title: String, ctx: SheetContext, form: Dictionary, on_roll: Callable) -> void:
+static func _resolve_weapon_skill(ctx: SheetContext, form: Dictionary) -> Dictionary:
+	if ctx == null or ctx.rules == null:
+		return {}
+	var sid := AlternityNum.as_int(form.get("skill_id", -1), -1)
+	if sid >= 0:
+		var by_id: Dictionary = ctx.rules.get_skill_by_id(sid)
+		if not by_id.is_empty():
+			return by_id
+	return {}
+
+
+static func _build_card_header(card: Container, title: String, ctx: SheetContext, form: Dictionary, on_roll: Callable, on_attack: Callable = Callable()) -> void:
 	var palette := ctx.palette
 	var fx_skill := _resolve_fx_skill(ctx, form)
 	var can_cast := not fx_skill.is_empty() and on_roll.is_valid()
-	if not can_cast:
+	var weapon_skill := {} if can_cast else _resolve_weapon_skill(ctx, form)
+	var can_attack := not weapon_skill.is_empty() and on_attack.is_valid()
+	if not can_cast and not can_attack:
 		var title_lbl := Label.new()
 		title_lbl.text = title
 		title_lbl.add_theme_color_override("font_color", palette.accent)
@@ -106,18 +119,31 @@ static func _build_card_header(card: Container, title: String, ctx: SheetContext
 	title_lbl.add_theme_font_size_override("font_size", Widgets.FONT_BODY)
 	header.add_child(title_lbl)
 
-	var fx_name := String(fx_skill.get("name", ""))
-	var is_perm := ctx.rules.fx.is_fx_skill_permanent(ctx.doc.raw(), fx_name)
-	var score := ctx.rules.fx.fx_skill_score(ctx.doc.raw(), fx_name)
-	var usable := bool(score.get("usable", false))
-	var roll_btn := Widgets.flat_icon_button(
-		ICON_ROLL, palette, Vector2(32, 28),
-		"Always active — no roll needed." if is_perm else ("Cast %s" % fx_name),
-		true, 4
-	)
-	roll_btn.disabled = is_perm or not ctx.can_roll() or not usable
-	roll_btn.pressed.connect(func(): on_roll.call(fx_skill))
-	header.add_child(roll_btn)
+	if can_cast:
+		var fx_name := String(fx_skill.get("name", ""))
+		var is_perm := ctx.rules.fx.is_fx_skill_permanent(ctx.doc.raw(), fx_name)
+		var score := ctx.rules.fx.fx_skill_score(ctx.doc.raw(), fx_name)
+		var usable := bool(score.get("usable", false))
+		var roll_btn := Widgets.flat_icon_button(
+			ICON_ROLL, palette, Vector2(32, 28),
+			"Always active — no roll needed." if is_perm else ("Cast %s" % fx_name),
+			true, 4
+		)
+		roll_btn.disabled = is_perm or not ctx.can_roll() or not usable
+		roll_btn.pressed.connect(func(): on_roll.call(fx_skill))
+		header.add_child(roll_btn)
+	else:
+		var score := ctx.rules.skill_score(ctx.doc.raw(), weapon_skill)
+		var usable := bool(score.get("usable", false))
+		var attack_btn := Widgets.flat_icon_button(
+			ICON_ROLL, palette, Vector2(32, 28),
+			"Attack with %s (choose target)" % title,
+			true, 4
+		)
+		attack_btn.name = "AttackFormButton_" + title.to_snake_case()
+		attack_btn.disabled = not ctx.can_roll() or not usable
+		attack_btn.pressed.connect(func(): on_attack.call(form, weapon_skill))
+		header.add_child(attack_btn)
 
 
 static func _build_defense_card(parent: Container, form: Dictionary, ctx: SheetContext, on_roll: Callable) -> void:
@@ -141,10 +167,10 @@ static func _build_defense_card(parent: Container, form: Dictionary, ctx: SheetC
 	benefit_lbl.custom_minimum_size = Vector2(1, 0)
 
 
-static func _build_attack_card(parent: Container, form: Dictionary, ctx: SheetContext, on_roll: Callable) -> void:
+static func _build_attack_card(parent: Container, form: Dictionary, ctx: SheetContext, on_roll: Callable, on_attack: Callable = Callable()) -> void:
 	var palette := ctx.palette
 	var card := _new_card(parent, palette)
-	_build_card_header(card, String(form.get("name", "?")), ctx, form, on_roll)
+	_build_card_header(card, String(form.get("name", "?")), ctx, form, on_roll, on_attack)
 
 	var r1 := _new_stat_row(card)
 	var score_val: Variant = form.get("score", form.get("skill_score", "-"))

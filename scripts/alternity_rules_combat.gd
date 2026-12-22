@@ -160,6 +160,7 @@ const LEGACY_IMPACT_KEYS := {
 
 
 const SKILL_DODGE := 21
+const SKILL_THROW := 6
 const PARRY_SKILL_IDS := [11, 15]
 
 
@@ -648,3 +649,250 @@ func blast_after_dodge(zone: String, dodged: bool) -> String:
 		"ordinary":
 			return ""
 	return zone
+
+
+# --- Thrown weapons & Athletics–throw (PHB pp. 57, 67; GMG pp. 46-47) -------
+
+const THROW_CATEGORY_DESIGNED := "designed"
+const THROW_CATEGORY_LIGHT := "light"
+const THROW_CATEGORY_HEAVY := "heavy"
+
+## Table P14: Thrown Object Modifiers by Category & Range Band (PHB p. 57).
+## Heavy objects (> 3 kg up to floor(STR/2) kg) cannot be thrown past Short.
+const THROW_CATEGORY_MODIFIERS := {
+	THROW_CATEGORY_DESIGNED: {"short": -1, "medium": 1, "long": 2},
+	THROW_CATEGORY_LIGHT: {"short": 1, "medium": 2, "long": 3},
+	THROW_CATEGORY_HEAVY: {"short": 4},
+}
+
+## Table P20: Accuracy by Range — miss distance in metres (PHB p. 67; GMG p. 47).
+## 0 means On Target (hits target or lands inside 2-metre-diameter target hex).
+const THROW_MISS_METRES := {
+	"short": {
+		"critical failure": 4,
+		"failure": 2,
+		"marginal": 2,
+		"ordinary": 0,
+		"good": 0,
+		"amazing": 0,
+	},
+	"medium": {
+		"critical failure": 8,
+		"failure": 4,
+		"marginal": 4,
+		"ordinary": 2,
+		"good": 0,
+		"amazing": 0,
+	},
+	"long": {
+		"critical failure": 12,
+		"failure": 6,
+		"marginal": 6,
+		"ordinary": 4,
+		"good": 2,
+		"amazing": 0,
+	},
+}
+
+## Situational modifiers specific to Athletics–throw (PHB p. 57; GMG p. 46).
+const THROW_SITUATIONAL_MODIFIERS := [
+	{"id": "aimed", "name": "Aimed last phase", "step": -1, "group": "attacker"},
+	{"id": "higher_ground", "name": "Higher ground", "step": -1, "group": "attacker"},
+	{"id": "flank", "name": "Flank attack", "step": -1, "group": "attacker"},
+	{"id": "rear", "name": "Rear attack", "step": -2, "group": "attacker"},
+	{"id": "running", "name": "Attacker running", "step": 2, "group": "attacker"},
+	{"id": "sprinting", "name": "Attacker sprinting", "step": 3, "group": "attacker"},
+	{"id": "prone", "name": "Attacker prone", "step": 2, "group": "attacker"},
+	{"id": "off_balance", "name": "Attacker off-balance", "step": 2, "group": "attacker"},
+	{"id": "target_dodging", "name": "Target dodging / prone", "step": 2, "group": "target"},
+	{"id": "cover_light", "name": "Light cover", "step": 1, "group": "target"},
+	{"id": "cover_medium", "name": "Medium cover", "step": 2, "group": "target"},
+	{"id": "cover_heavy", "name": "Heavy cover", "step": 3, "group": "target"},
+	{"id": "illum_dim", "name": "Dim light", "step": 1, "group": "environment"},
+	{"id": "illum_dark", "name": "Darkness", "step": 2, "group": "environment"},
+	{"id": "illum_pitch", "name": "Pitch black", "step": 3, "group": "environment"},
+]
+
+
+## STR-based thrown range thresholds in metres (PHB p. 57).
+##   Short:  1 to STR
+##   Medium: (STR + 1) to (STR * 2)
+##   Long:   (STR * 2 + 1) to (STR * 4)
+##   Heavy limit: > 3 kg up to floor(STR / 2) kg (Short range only).
+func thrown_ranges(character: Dictionary) -> Dictionary:
+	var str_score := 10
+	var parent = _get_parent()
+	if parent != null and not character.is_empty():
+		var eff: Dictionary = parent.effective_abilities(character)
+		str_score = maxi(1, AlternityNum.as_int(eff.get("STR", 10), 10))
+	elif character.has("abilities"):
+		str_score = maxi(1, AlternityNum.as_int(character.get("abilities", {}).get("STR", 10), 10))
+	var short_max := str_score
+	var medium_max := str_score * 2
+	var long_max := str_score * 4
+	return {
+		"str": str_score,
+		"short": short_max,
+		"medium": medium_max,
+		"long": long_max,
+		"max_heavy_kg": int(floor(str_score / 2.0)),
+		"text": "%d/%d/%d" % [short_max, medium_max, long_max],
+	}
+
+
+## Table P14 step modifier and eligibility for one object category + range band.
+func thrown_category_step(category: String, band: String) -> Dictionary:
+	var cat := category.strip_edges().to_lower()
+	if not THROW_CATEGORY_MODIFIERS.has(cat):
+		cat = THROW_CATEGORY_DESIGNED
+	var b := band.strip_edges().to_lower()
+	if not (b in ["short", "medium", "long"]):
+		return {"allowed": false, "step": 0, "reason": "Choose Short, Medium, or Long range."}
+	var table: Dictionary = THROW_CATEGORY_MODIFIERS[cat]
+	if not table.has(b):
+		return {
+			"allowed": false,
+			"step": 0,
+			"reason": "Heavy objects (> 3 kg) cannot be thrown beyond Short range.",
+		}
+	return {"allowed": true, "step": AlternityNum.as_int(table[b], 0), "reason": ""}
+
+
+## Resolve a thrown distance in metres into a range band + Table P14 step.
+func thrown_range_band(character: Dictionary, distance_m: float, category: String = THROW_CATEGORY_DESIGNED) -> Dictionary:
+	var ranges := thrown_ranges(character)
+	if distance_m < 0.0:
+		return {
+			"ok": false,
+			"band": "",
+			"step": 0,
+			"ranges": ranges,
+			"reason": "Distance cannot be negative.",
+		}
+	var band := "short"
+	if distance_m <= float(ranges["short"]):
+		band = "short"
+	elif distance_m <= float(ranges["medium"]):
+		band = "medium"
+	elif distance_m <= float(ranges["long"]):
+		band = "long"
+	else:
+		return {
+			"ok": false,
+			"band": "out_of_range",
+			"step": 0,
+			"ranges": ranges,
+			"reason": "Out of range: maximum thrown distance for STR %d is %d m." % [ranges["str"], ranges["long"]],
+		}
+	var cat_res := thrown_category_step(category, band)
+	if not bool(cat_res.get("allowed", false)):
+		return {
+			"ok": false,
+			"band": band,
+			"step": 0,
+			"ranges": ranges,
+			"reason": "Heavy objects (> 3 kg up to %d kg) cannot be thrown beyond Short range (%d m)." % [
+				ranges["max_heavy_kg"],
+				ranges["short"],
+			],
+		}
+	return {
+		"ok": true,
+		"band": band,
+		"step": AlternityNum.as_int(cat_res.get("step", 0)),
+		"ranges": ranges,
+		"reason": "",
+	}
+
+
+## Table P20: Accuracy by Range (PHB p. 67; GMG p. 47).
+func thrown_accuracy(degree: String, band: String) -> Dictionary:
+	var b := band.strip_edges().to_lower()
+	if not THROW_MISS_METRES.has(b):
+		b = "short"
+	var deg := degree.strip_edges().to_lower()
+	var row: Dictionary = THROW_MISS_METRES[b]
+	var miss_m := AlternityNum.as_int(row.get(deg, row.get("failure", 2)), 2)
+	var on_target := miss_m == 0
+	var summary := (
+		"On target (hits target or lands inside 2 m target hex)."
+		if on_target
+		else "Missed by %d m (%s range, %s)." % [miss_m, b.capitalize(), degree.capitalize()]
+	)
+	return {
+		"miss_m": miss_m,
+		"on_target": on_target,
+		"band": b,
+		"degree": degree,
+		"summary": summary,
+	}
+
+
+## Scatter direction for missed area-effect throws (PHB p. 57 1d4; GMG p. 47 1d12).
+func thrown_scatter_direction(roll: int, method: String = "d12") -> Dictionary:
+	if method.strip_edges().to_lower() == "d4":
+		var r4 := clampi(roll, 1, 4)
+		var dir4 := ""
+		match r4:
+			1: dir4 = "Ahead (past target)"
+			2: dir4 = "Behind (short, toward thrower)"
+			3: dir4 = "Left of target"
+			4: dir4 = "Right of target"
+		return {"roll": r4, "method": "d4", "direction": dir4}
+	var r12 := clampi(roll, 1, 12)
+	var clock_desc := ""
+	match r12:
+		12: clock_desc = "12 o'clock (directly past target)"
+		1: clock_desc = "1 o'clock (past-right)"
+		2: clock_desc = "2 o'clock (past-right)"
+		3: clock_desc = "3 o'clock (right of target)"
+		4: clock_desc = "4 o'clock (short-right)"
+		5: clock_desc = "5 o'clock (short-right)"
+		6: clock_desc = "6 o'clock (short, toward thrower)"
+		7: clock_desc = "7 o'clock (short-left)"
+		8: clock_desc = "8 o'clock (short-left)"
+		9: clock_desc = "9 o'clock (left of target)"
+		10: clock_desc = "10 o'clock (past-left)"
+		11: clock_desc = "11 o'clock (past-left)"
+	return {"roll": r12, "method": "d12", "direction": clock_desc}
+
+
+## Whether a thrown weapon is an area-effect explosive / grenade (STR damage
+## does not apply; scatter applies on a miss).
+func is_area_thrown_weapon(item: Dictionary) -> bool:
+	var lower_name := String(item.get("name", "")).to_lower()
+	if lower_name.contains("grenade") or lower_name.contains("explosive") or lower_name.contains("mine") or lower_name.contains("charge"):
+		return true
+	var combat: Dictionary = item.get("combat", {}) if typeof(item.get("combat")) == TYPE_DICTIONARY else {}
+	return bool(combat.get("thrown", false)) and String(item.get("class", "")).to_lower().contains("heavy")
+
+
+## Complete thrown-weapon profile derived from an equipment item + character STR.
+func thrown_weapon_profile(character: Dictionary, item: Dictionary) -> Dictionary:
+	var parent = _get_parent()
+	var combat: Dictionary = item.get("combat", {}) if typeof(item.get("combat")) == TYPE_DICTIONARY else {}
+	var is_area := is_area_thrown_weapon(item)
+	var acc_enabled: bool = parent != null and bool(parent.optional_rule_enabled(character, "weapon_accuracy"))
+	var acc_step := AlternityNum.as_int(combat.get("accuracy", 0)) if acc_enabled else 0
+	var str_applies := bool(combat.get("strength_based", false)) and not is_area
+	var ranges := thrown_ranges(character)
+	var str_bonus := 0
+	var damage := String(combat.get("damage", ""))
+	if str_applies and parent != null:
+		str_bonus = parent.equipment.strength_damage_bonus(AlternityNum.as_int(ranges["str"], 10))
+		damage = parent.equipment._damage_with_bonus(damage, str_bonus)
+	return {
+		"item_id": String(item.get("id", "")),
+		"name": String(item.get("name", "Thrown object")),
+		"category": THROW_CATEGORY_DESIGNED,
+		"is_area": is_area,
+		"accuracy_step": acc_step,
+		"raw_accuracy": AlternityNum.as_int(combat.get("accuracy", 0)),
+		"strength_damage_applies": str_applies,
+		"strength_damage_bonus": str_bonus,
+		"damage": damage,
+		"damage_type": String(combat.get("damage_type", combat.get("type", ""))),
+		"actions": AlternityNum.as_int(combat.get("actions", 1), 1),
+		"mass": AlternityNum.as_float(item.get("mass", 0.5), 0.5),
+		"ranges": ranges,
+	}

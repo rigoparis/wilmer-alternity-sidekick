@@ -23,9 +23,24 @@ var _target_name: String = ""
 ## The catalogue entry chosen, or {} while none is.
 var _weapon: Dictionary = {}
 var _npcs: Dictionary = {}
+var _players: Dictionary = {}
+var _attacker_characters: Dictionary = {}
 var _attacker_id: String = ""
+var _default_attacker_id: String = ""
+var _active_actor_id: String = ""
 var _npc_score: Dictionary = {}
 
+## Target selection lists (two tabs: Players and NPCs). Anyone can target anyone.
+var _player_targets: Array = []
+var _npc_targets: Array = []
+var _target_tab: String = "players"
+
+var _heading: Label
+var _target_summary: Label
+var _target_players_btn: Button
+var _target_npcs_btn: Button
+var _target_list: VBoxContainer
+var _attacker_picker: OptionButton
 var _reason_field: LineEdit
 var _attacker_field: LineEdit
 var _score_stepper: NumberStepper
@@ -47,14 +62,62 @@ var _from_rear: bool = false
 var _pinned: bool = false
 
 
-## props: palette, rules, target_id, target_name
+## props: palette, rules, target_id, target_name, npcs, players, default_attacker_id,
+##        active_actor_id, player_targets, npc_targets
 func configure(props: Dictionary) -> void:
 	_palette = props.get("palette", ThemePalette.new())
 	_rules = props.get("rules")
 	_target_id = String(props.get("target_id", ""))
-	_target_name = String(props.get("target_name", "them"))
-	_npcs = props.get("npcs", {})
+	_target_name = String(props.get("target_name", ""))
+	var raw_npcs = props.get("npcs", {})
+	_npcs = raw_npcs if typeof(raw_npcs) == TYPE_DICTIONARY else {}
+	var raw_players = props.get("players", {})
+	_players = raw_players if typeof(raw_players) == TYPE_DICTIONARY else {}
+	_attacker_characters.clear()
+	for id in _npcs:
+		_attacker_characters[String(id)] = _npcs[id]
+	for id in _players:
+		_attacker_characters[String(id)] = _players[id]
+	_default_attacker_id = String(props.get("default_attacker_id", ""))
+	_active_actor_id = String(props.get("active_actor_id", ""))
+	var pt = props.get("player_targets", [])
+	_player_targets = pt if typeof(pt) == TYPE_ARRAY else []
+	var nt = props.get("npc_targets", [])
+	_npc_targets = nt if typeof(nt) == TYPE_ARRAY else []
+	if _has_target_picker():
+		if _target_in_list(_npc_targets, _target_id):
+			_target_tab = "npcs"
+		elif _target_in_list(_player_targets, _target_id):
+			_target_tab = "players"
+		elif not _player_targets.is_empty():
+			_target_tab = "players"
+		else:
+			_target_tab = "npcs"
+		if _target_name.is_empty() and not _target_id.is_empty():
+			_target_name = _find_target_name(_target_id)
+	elif _target_name.is_empty():
+		_target_name = "them"
 	_build()
+
+
+func _has_target_picker() -> bool:
+	return not _player_targets.is_empty() or not _npc_targets.is_empty()
+
+
+func _target_in_list(list: Array, tid: String) -> bool:
+	if tid.is_empty():
+		return false
+	for entry in list:
+		if typeof(entry) == TYPE_DICTIONARY and String(entry.get("id", "")) == tid:
+			return true
+	return false
+
+
+func _find_target_name(tid: String) -> String:
+	for entry in _player_targets + _npc_targets:
+		if typeof(entry) == TYPE_DICTIONARY and String(entry.get("id", "")) == tid:
+			return String(entry.get("name", "Character"))
+	return ""
 
 
 func preferred_presentation() -> int:
@@ -62,7 +125,7 @@ func preferred_presentation() -> int:
 
 
 func title() -> String:
-	return "Attack %s" % _target_name
+	return "Attack %s" % _target_name if not _target_name.is_empty() else "Declare attack"
 
 
 func _build() -> void:
@@ -81,9 +144,9 @@ func _build() -> void:
 	outer.add_theme_constant_override("separation", Widgets.GAP_ROW)
 	margin.add_child(outer)
 
-	var heading := Widgets.text(outer, "Attacking %s" % _target_name, _palette, Widgets.FONT_SECTION_TITLE, _palette.accent)
-	heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	heading.custom_minimum_size = Vector2(1, 0)
+	_heading = Widgets.text(outer, _heading_text(), _palette, Widgets.FONT_SECTION_TITLE, _palette.accent)
+	_heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_heading.custom_minimum_size = Vector2(1, 0)
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -96,7 +159,16 @@ func _build() -> void:
 	column.add_theme_constant_override("separation", Widgets.GAP_SECTION)
 	scroll.add_child(column)
 
-	_build_attacker(column)
+	# When opened from "Attack with <NPC>", the attacker is already chosen so put
+	# Target (Players | NPCs) right at the top — zero scrolling to pick who to hit.
+	var target_first := _has_target_picker() and not _default_attacker_id.is_empty() and _target_id.is_empty()
+	if target_first:
+		_build_target_picker(column)
+		_build_attacker(column)
+	else:
+		_build_attacker(column)
+		if _has_target_picker():
+			_build_target_picker(column)
 	_build_weapon(column)
 	_build_modifiers(column)
 	_build_awareness(column)
@@ -129,6 +201,12 @@ func _build() -> void:
 	_refresh()
 
 
+func _heading_text() -> String:
+	if _target_name.is_empty():
+		return "Declare attack — choose target"
+	return "Attacking %s" % _target_name
+
+
 func _build_attacker(parent: Container) -> void:
 	var section := Widgets.section(parent, "Who is attacking", _palette)
 
@@ -136,18 +214,35 @@ func _build_attacker(parent: Container) -> void:
 	picker.name = "NpcAttackerPicker"
 	picker.fit_to_longest_item = false
 	picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	picker.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	picker.add_item("Manual attacker")
 	picker.set_item_metadata(0, "")
+	var default_idx := 0
 	for id in _npcs:
-		picker.add_item(String(_npcs[id].get("hero_name", "NPC")))
-		picker.set_item_metadata(picker.item_count - 1, id)
+		var cid := String(id)
+		var label := String(_npcs[id].get("hero_name", "NPC"))
+		if cid == _active_actor_id:
+			label = "[Acting now] %s (NPC)" % label
+		else:
+			label += " (NPC)"
+		picker.add_item(label)
+		var idx := picker.item_count - 1
+		picker.set_item_metadata(idx, cid)
+		if cid == _default_attacker_id:
+			default_idx = idx
+	for id in _players:
+		var pid := String(id)
+		var label := "%s (Player)" % String(_players[id].get("hero_name", "Player"))
+		if pid == _active_actor_id:
+			label = "[Acting now] " + label
+		picker.add_item(label)
+		var idx := picker.item_count - 1
+		picker.set_item_metadata(idx, pid)
+		if pid == _default_attacker_id:
+			default_idx = idx
+	_attacker_picker = picker
 	picker.item_selected.connect(func(index: int):
-		_attacker_id = String(picker.get_item_metadata(index))
-		if not _attacker_id.is_empty():
-			_attacker_field.text = String(_npcs[_attacker_id].get("hero_name", "NPC"))
-		_update_npc_score()
-		if _weapon_search != null:
-			_refresh_weapons(_weapon_search.text()))
+		_select_attacker(String(picker.get_item_metadata(index))))
 	section.add_child(picker)
 	_attacker_field = LineEdit.new()
 	_attacker_field.name = "AttackerField"
@@ -157,7 +252,7 @@ func _build_attacker(parent: Container) -> void:
 	_attacker_field.custom_minimum_size = Vector2(0, 40)
 	Widgets.field_row(section, "Name", _attacker_field, _palette)
 
-	# Manual attackers supply a score; choosing an NPC locks it to their skill.
+	# Manual attackers supply a score; choosing an NPC or player locks it to their skill.
 	# Good and Amazing derive from it the way they do for a character.
 	_score_stepper = NumberStepper.new()
 	section.add_child(_score_stepper)
@@ -187,6 +282,121 @@ func _build_attacker(parent: Container) -> void:
 	)
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.custom_minimum_size = Vector2(1, 0)
+
+	if default_idx > 0:
+		picker.select(default_idx)
+		_select_attacker(_default_attacker_id)
+
+
+func _select_attacker(attacker_id: String) -> void:
+	_attacker_id = attacker_id
+	if not _attacker_id.is_empty() and _attacker_characters.has(_attacker_id):
+		_attacker_field.text = String(_attacker_characters[_attacker_id].get("hero_name", "Character"))
+	_update_npc_score()
+	if _weapon_search != null:
+		_refresh_weapons(_weapon_search.text())
+
+
+func _build_target_picker(parent: Container) -> void:
+	var section := Widgets.section(parent, "Target", _palette)
+
+	_target_summary = Widgets.text(
+		section,
+		"Selected target: %s" % _target_name if not _target_name.is_empty() else "Choose who is being attacked (Players or NPCs).",
+		_palette,
+		Widgets.FONT_DETAIL,
+		_palette.accent if not _target_id.is_empty() else _palette.warning
+	)
+	_target_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_target_summary.custom_minimum_size = Vector2(1, 0)
+
+	var tabs := HBoxContainer.new()
+	tabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tabs.add_theme_constant_override("separation", Widgets.GAP_TIGHT)
+	section.add_child(tabs)
+
+	_target_players_btn = Button.new()
+	_target_players_btn.name = "TargetPlayersTabButton"
+	_target_players_btn.text = "Players (%d)" % _player_targets.size()
+	_target_players_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_target_players_btn.custom_minimum_size = Vector2(1, 36)
+	_target_players_btn.clip_text = true
+	_target_players_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_target_players_btn.pressed.connect(func():
+		_target_tab = "players"
+		_render_target_list())
+	tabs.add_child(_target_players_btn)
+
+	_target_npcs_btn = Button.new()
+	_target_npcs_btn.name = "TargetNpcsTabButton"
+	_target_npcs_btn.text = "NPCs (%d)" % _npc_targets.size()
+	_target_npcs_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_target_npcs_btn.custom_minimum_size = Vector2(1, 36)
+	_target_npcs_btn.clip_text = true
+	_target_npcs_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_target_npcs_btn.pressed.connect(func():
+		_target_tab = "npcs"
+		_render_target_list())
+	tabs.add_child(_target_npcs_btn)
+
+	_target_list = VBoxContainer.new()
+	_target_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_target_list.add_theme_constant_override("separation", Widgets.GAP_TIGHT)
+	section.add_child(_target_list)
+	_render_target_list()
+
+
+func _render_target_list() -> void:
+	if _target_list == null:
+		return
+	for child in _target_list.get_children():
+		child.hide()
+		child.queue_free()
+
+	for pair in [[_target_players_btn, "players"], [_target_npcs_btn, "npcs"]]:
+		var tab_btn: Button = pair[0]
+		if tab_btn == null:
+			continue
+		var active := _target_tab == String(pair[1])
+		Widgets.apply_button_style(tab_btn, _palette.surface_soft, _palette.accent if active else _palette.border, 6)
+		tab_btn.add_theme_color_override("font_color", _palette.accent if active else _palette.text)
+
+	var entries: Array = _player_targets if _target_tab == "players" else _npc_targets
+	if entries.is_empty():
+		var empty := Widgets.muted_text(
+			_target_list,
+			"No players with committed characters." if _target_tab == "players" else "No NPCs in this campaign.",
+			_palette,
+			Widgets.FONT_CAPTION
+		)
+		empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		empty.custom_minimum_size = Vector2(1, 0)
+		return
+
+	for entry in entries:
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var tid := String(entry.get("id", ""))
+		var tname := String(entry.get("name", "Character"))
+		var sub := String(entry.get("subtitle", "")).strip_edges()
+		var selected := tid == _target_id
+		var btn := Button.new()
+		btn.name = "TargetChoice_" + tid
+		var label_text := "%s  ·  %s" % [tname, sub] if not sub.is_empty() else tname
+		btn.text = ("✓ " + label_text) if selected else label_text
+		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.custom_minimum_size = Vector2(1, 36)
+		btn.clip_text = true
+		btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		Widgets.apply_button_style(btn, _palette.surface_soft, _palette.accent if selected else _palette.border, 6)
+		btn.add_theme_color_override("font_color", _palette.accent if selected else _palette.text)
+		btn.pressed.connect(func():
+			_target_id = tid
+			_target_name = tname
+			_render_target_list()
+			_refresh())
+		_target_list.add_child(btn)
 
 
 ## The weapon, out of the catalogue.
@@ -249,11 +459,22 @@ func _refresh_weapons(query: String) -> void:
 		child.queue_free()
 
 	var needle := query.strip_edges().to_lower()
-	var shown := 0
+	var attacker_char: Dictionary = _attacker_characters.get(_attacker_id, {}) if not _attacker_id.is_empty() else {}
+	var owned_ids: Dictionary = {}
+	if not attacker_char.is_empty():
+		var eq_val = attacker_char.get("equipment", {})
+		var carried_list = eq_val.get("carried", []) if typeof(eq_val) == TYPE_DICTIONARY else eq_val
+		if typeof(carried_list) == TYPE_ARRAY:
+			for row in carried_list:
+				if typeof(row) == TYPE_DICTIONARY:
+					var eid := String(row.get("item_id", row.get("id", "")))
+					if not eid.is_empty():
+						owned_ids[eid] = true
+
+	var owned_items: Array = []
+	var other_items: Array = []
 	for item in _rules.equipment.filtered_equipment({"category": "Weapons"}):
-		if shown >= MAX_WEAPONS_SHOWN:
-			break
-		if not _attacker_id.is_empty() and not _rules.is_entry_available(_npcs[_attacker_id], item):
+		if not attacker_char.is_empty() and not _rules.is_entry_available(attacker_char, item):
 			continue
 		var weapon_name := String(item.get("name", ""))
 		if not needle.is_empty() and not weapon_name.to_lower().contains(needle):
@@ -261,14 +482,28 @@ func _refresh_weapons(query: String) -> void:
 		var combat: Dictionary = item.get("combat", {})
 		if String(combat.get("damage", "")).is_empty():
 			continue
+		if owned_ids.has(String(item.get("id", ""))):
+			owned_items.append(item)
+		else:
+			other_items.append(item)
+
+	var shown := 0
+	for item in owned_items + other_items:
+		if shown >= MAX_WEAPONS_SHOWN:
+			break
+		var weapon_name := String(item.get("name", ""))
+		var combat: Dictionary = item.get("combat", {})
+		var is_owned := owned_ids.has(String(item.get("id", "")))
 
 		var button := Button.new()
-		button.text = "%s   %s" % [weapon_name, String(combat.get("damage", ""))]
+		button.text = ("%s%s   %s" % ["[Owned] " if is_owned else "", weapon_name, String(combat.get("damage", ""))])
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.custom_minimum_size = Vector2(0, 34)
 		button.clip_text = true
 		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		if is_owned:
+			button.add_theme_color_override("font_color", _palette.accent)
 		button.pressed.connect(_choose_weapon.bind(item))
 		_weapon_list.add_child(button)
 		shown += 1
@@ -377,11 +612,26 @@ func _band_label(band: String) -> String:
 	if _weapon.is_empty():
 		return band.capitalize()
 	var combat: Dictionary = _weapon.get("combat", {})
-	var bands: Dictionary = _rules.combat.range_bands(String(combat.get("range", "")))
+	var range_str := String(combat.get("range", ""))
+	if _is_thrown():
+		var attacker_char: Dictionary = _attacker_characters.get(_attacker_id, {}) if not _attacker_id.is_empty() else {}
+		var tr: Dictionary = _rules.combat.thrown_ranges(attacker_char)
+		var m := AlternityNum.as_int(tr.get(band, 0))
+		return "%s %dm" % [band.capitalize(), m] if m > 0 else band.capitalize()
+	var bands: Dictionary = _rules.combat.range_bands(range_str)
 	var metres := AlternityNum.as_float(bands.get(band, 0.0))
 	if metres <= 0.0:
 		return band.capitalize()
 	return "%s %dm" % [band.capitalize(), int(metres)]
+
+
+func _is_thrown() -> bool:
+	if _weapon.is_empty():
+		return false
+	var combat: Dictionary = _weapon.get("combat", {})
+	return bool(combat.get("thrown", false)) \
+		or AlternityNum.as_int(combat.get("skill_id", -1), -1) == AlternityRulesCombat.SKILL_THROW \
+		or String(combat.get("range", "")).to_lower().contains("str")
 
 
 func _is_melee() -> bool:
@@ -450,6 +700,9 @@ func _range_step() -> int:
 		return 0
 	if _is_melee():
 		return 0
+	if _is_thrown():
+		var cat_res: Dictionary = _rules.combat.thrown_category_step(AlternityRulesCombat.THROW_CATEGORY_DESIGNED, _band)
+		return AlternityNum.as_int(cat_res.get("step", 0))
 	var combat: Dictionary = _weapon.get("combat", {})
 	var weapon_class: String = _rules.combat.weapon_range_class(AlternityNum.as_int(combat.get("skill_id", -1), -1))
 	if weapon_class.is_empty():
@@ -458,6 +711,18 @@ func _range_step() -> int:
 
 
 func _refresh() -> void:
+	if _heading != null:
+		_heading.text = _heading_text()
+	if _target_summary != null:
+		_target_summary.text = (
+			"Selected target: %s" % _target_name
+			if not _target_id.is_empty()
+			else "Choose who is being attacked (Players or NPCs)."
+		)
+		_target_summary.add_theme_color_override(
+			"font_color",
+			_palette.accent if not _target_id.is_empty() else _palette.warning
+		)
 	if _weapon_label == null:
 		return
 
@@ -466,22 +731,29 @@ func _refresh() -> void:
 	else:
 		var combat: Dictionary = _weapon.get("combat", {})
 		var split: Dictionary = _rules.combat.split_weapon_type(String(combat.get("damage_type", combat.get("type", ""))))
+		var range_display := String(combat.get("range", ""))
+		if _is_thrown():
+			var attacker_char: Dictionary = _attacker_characters.get(_attacker_id, {}) if not _attacker_id.is_empty() else {}
+			var tr: Dictionary = _rules.combat.thrown_ranges(attacker_char)
+			range_display = "%s m (STR %d)" % [String(tr["text"]), AlternityNum.as_int(tr["str"], 10)]
 		_weapon_label.text = "%s -- %s, %s impact, firepower %s%s" % [
 			String(_weapon.get("name", "")),
 			String(combat.get("damage", "")),
 			String(split.get("impact", "hi")).to_upper(),
 			String(split.get("firepower", "O")),
-			("" if _is_melee() else ", range %s" % String(combat.get("range", ""))),
+			("" if _is_melee() else ", range %s" % range_display),
 		]
 
 	var steps := net_steps()
 	_modifier_note.text = "%+d steps -- situation die %s" % [steps, _rules.action_step_die(steps)]
 	if _confirm != null:
-		_confirm.disabled = _weapon.is_empty() or (not _attacker_id.is_empty() and not bool(_npc_score.get("usable", false)))
+		var missing_target := _has_target_picker() and _target_id.is_empty()
+		_confirm.disabled = _weapon.is_empty() or missing_target or (not _attacker_id.is_empty() and not bool(_npc_score.get("usable", false)))
 
 
 func _submit() -> void:
-	if _weapon.is_empty() or (not _attacker_id.is_empty() and not bool(_npc_score.get("usable", false))):
+	var missing_target := _has_target_picker() and _target_id.is_empty()
+	if _weapon.is_empty() or missing_target or (not _attacker_id.is_empty() and not bool(_npc_score.get("usable", false))):
 		return
 	var combat: Dictionary = _weapon.get("combat", {})
 	var split: Dictionary = _rules.combat.split_weapon_type(String(combat.get("damage_type", combat.get("type", ""))))
@@ -513,10 +785,11 @@ func _update_npc_score() -> void:
 	_npc_score = {}
 	_score_stepper.set_range(1, 30)
 	_attacker_field.editable = _attacker_id.is_empty()
-	if not _attacker_id.is_empty() and not _weapon.is_empty():
+	if not _attacker_id.is_empty() and not _weapon.is_empty() and _attacker_characters.has(_attacker_id):
+		var attacker_char: Dictionary = _attacker_characters[_attacker_id]
 		var skill: Dictionary = _rules.get_skill_by_id(AlternityNum.as_int(_weapon.get("combat", {}).get("skill_id", -1)))
-		_npc_score = _rules.skill_score(_npcs[_attacker_id], skill)
-		if not _rules.is_entry_available(_npcs[_attacker_id], _weapon) or not _rules.is_entry_available(_npcs[_attacker_id], skill):
+		_npc_score = _rules.skill_score(attacker_char, skill)
+		if not _rules.is_entry_available(attacker_char, _weapon) or not _rules.is_entry_available(attacker_char, skill):
 			_npc_score["usable"] = false
 		var score := AlternityNum.as_int(_npc_score.get("ordinary", 0))
 		_score_stepper.set_range(score, score)

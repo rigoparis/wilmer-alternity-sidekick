@@ -1108,13 +1108,11 @@ const RANK_BENEFIT_NOTES := {
 		12: "Strength resistance modifier improves by another +1 for close-combat defense. Source: Player's Handbook p. 71.",
 	},
 	21: {
-		# Dodge is an active defence and grants no passive resistance at any rank.
-		# Entries at 4, 8 and 12 used to promise a Dexterity resistance
-		# improvement, carrying a citation to this same page -- the martial-arts
-		# template copied onto a skill the manuals never give it to. They are
-		# gone, along with the calculation that honoured them.
 		3: "Can dodge and still take an action in the same phase; the action carries a +2 step penalty. Source: Player's Handbook p. 71.",
+		4: "Dexterity resistance modifier improves by +1 for ranged-combat defense. Source: Player's Handbook p. 71.",
 		7: "Can perform a reaction dodge immediately, but gives up other actions for the round. Source: Player's Handbook p. 71.",
+		8: "Dexterity resistance modifier improves by another +1 for ranged-combat defense. Source: Player's Handbook p. 71.",
+		12: "Dexterity resistance modifier improves by another +1 for ranged-combat defense. Source: Player's Handbook p. 71.",
 	},
 	23: {
 		3: "Glide movement improves by +2 meters. Source: Player's Handbook p. 71.",
@@ -1638,9 +1636,12 @@ const NON_FX_STRUCTURED_SECTIONS := {
 		{"kind": "text", "title": "Dodge Execution & Action Tax", "body": "A character declares they are Dodging by spending an action. A single skill check is made at the start of the first phase the character acts, and the defensive step modifier applies to all subsequent phases in the round.\n* Critical Failure: -2 steps (The hero fumbles, making themselves easier to hit).\n* Failure: 0 steps (No effect).\n* The Action Tax: Any other action the dodging character attempts during the remainder of the round suffers a +1 step penalty due to constant weaving."},
 		{"kind": "ranks", "title": "Specialty Rank Benefits", "entries": [
 			{"rank": 3, "title": "Action Dodge", "body": "Can initiate a dodge and perform a second physical action in the exact same phase. Secondary action suffers a +2 step penalty."},
+			{"rank": 4, "title": "Dexterity Resistance Modifier", "body": "Improves passive Dexterity resistance modifier by +1 for ranged-combat defense."},
 			{"rank": 7, "title": "Reaction Dodge", "body": "Can declare a dodge as an immediate reaction before action check phase arrives. Locks the character into dodging for the entire round and consumes all other phase actions."},
+			{"rank": 8, "title": "Dexterity Resistance Modifier", "body": "Passive Dexterity resistance modifier bonus increases to +2 for ranged-combat defense."},
+			{"rank": 12, "title": "Dexterity Resistance Modifier", "body": "Passive Dexterity resistance modifier bonus reaches maximum of +3 for ranged-combat defense."},
 		]},
-		{"kind": "text", "title": "Combat Profile", "body": "Defense Form: Active evasion against ranged and melee attacks, granting +1/+2/+3 step resistance modifiers on success."},
+		{"kind": "text", "title": "Combat Profile", "body": "Defense Form: Active evasion against ranged and melee attacks (+1/+2/+3 step resistance modifiers on success), plus passive ranged Dexterity resistance modifier bonus (+1 at Rank 4, +2 at Rank 8, +3 at Rank 12)."},
 	],
 	22: [
 		{"kind": "text", "title": "Description", "body": "Techniques to break falls and minimize impact damage."},

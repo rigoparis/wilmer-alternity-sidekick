@@ -191,6 +191,7 @@ static func text(parent: Container, content: String, palette: ThemePalette, font
 	label.text = content
 	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	label.custom_minimum_size = Vector2(1, 0)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	label.add_theme_color_override("font_color", color if color.a > 0.0 else palette.text)
 	label.add_theme_font_size_override("font_size", font_size)
 	parent.add_child(label)
@@ -598,6 +599,35 @@ static func flat_style(background: Color, border: Color, radius: int, shadow: bo
 		style.shadow_size = 8
 		style.shadow_offset = Vector2(0, 4)
 	return style
+
+
+## Padded flat stylebox for buttons matching ThemeService._pad_button_styles.
+## Using flat_style() directly on a Button's "normal" state leaves horizontal
+## content margins at 0 while the theme's "hover" stylebox has 12px margins,
+## causing shrink-to-fit buttons like "Roll Now" to hug their border and clip
+## their text on hover.
+static func button_style(background: Color, border: Color, radius: int = 6) -> StyleBoxFlat:
+	var style := flat_style(background, border, radius)
+	style.content_margin_left = 12
+	style.content_margin_right = 12
+	style.content_margin_top = 4
+	style.content_margin_bottom = 4
+	return style
+
+
+## Apply consistent padded normal/hover/pressed/focus styles to a Button.
+static func apply_button_style(button: Button, background: Color, border: Color, radius: int = 6) -> void:
+	if button == null:
+		return
+	for state in ["normal", "hover", "pressed", "focus"]:
+		button.remove_theme_stylebox_override(state)
+	var normal_box := button_style(background, border, radius)
+	var hover_box := button_style(background.lightened(0.08), border, radius)
+	var pressed_box := button_style(background.darkened(0.05), border, radius)
+	button.add_theme_stylebox_override("normal", normal_box)
+	button.add_theme_stylebox_override("hover", hover_box)
+	button.add_theme_stylebox_override("pressed", pressed_box)
+	button.add_theme_stylebox_override("focus", hover_box)
 
 
 ## Format a float without a trailing ".0" when it is whole.

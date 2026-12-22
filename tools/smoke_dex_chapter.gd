@@ -72,6 +72,7 @@ const MOVEMENT := {
 
 const SKILL_ACROBATICS := 18
 const SKILL_DEFENSIVE_MARTIAL_ARTS := 20
+const SKILL_DODGE := 21
 
 var _rules
 
@@ -86,6 +87,7 @@ func _init() -> void:
 	_test_ranged_resistance()
 	_test_movement_table()
 	_test_defensive_martial_arts()
+	_test_dodge_resistance_modifier()
 	_test_action_check_and_untrained_scores()
 
 	finish()
@@ -248,6 +250,29 @@ func _test_defensive_martial_arts() -> void:
 			_rules.character_resistance_modifier(character, "STR"),
 			AlternityNum.as_int(expected[rank]),
 			"Defensive Martial Arts rank %d gives a %+d step Strength resistance modifier" % [
+				AlternityNum.as_int(rank), AlternityNum.as_int(expected[rank]),
+			]
+		)
+
+
+## Dodge hardens the hero against ranged combat: the Dexterity resistance
+## modifier improves by +1 at rank 4, +1 again at rank 8, and +1 again at rank 12.
+## Source: Player's Handbook p. 71.
+func _test_dodge_resistance_modifier() -> void:
+	var expected := {0: 0, 3: 0, 4: 1, 7: 1, 8: 2, 11: 2, 12: 3}
+	for rank in expected:
+		var character: Dictionary = _rules.default_character()
+		character["species_id"] = 0
+		character["abilities"]["DEX"] = 10   # base modifier of 0
+		_rules.ensure_character_shape(character)
+		_rules.achievements.set_achievement_points(character, 200)
+		_rules.force_skill_rank(character, SKILL_ACROBATICS, 1)
+		if AlternityNum.as_int(rank) > 0:
+			_rules.force_skill_rank(character, SKILL_DODGE, AlternityNum.as_int(rank))
+		check_eq(
+			_rules.character_resistance_modifier(character, "DEX"),
+			AlternityNum.as_int(expected[rank]),
+			"Dodge rank %d gives a %+d step Dexterity resistance modifier" % [
 				AlternityNum.as_int(rank), AlternityNum.as_int(expected[rank]),
 			]
 		)

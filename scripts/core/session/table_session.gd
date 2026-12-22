@@ -33,6 +33,24 @@ signal ap_applied(amount: int, reason: String)
 ## The GM granted a GM-given perk or flaw, and it has been applied to the committed hero.
 signal perk_flaw_applied(kind: String, option_name: String, reason: String)
 
+## The GM updated this hero's durability (directly or by approving a request).
+signal damage_changed_by_table(source: String, summary: String)
+
+## This player's pending manual durability change request was created, updated, or cleared.
+signal durability_request_changed
+
+## The GM rejected this player's manual durability change request.
+signal durability_request_rejected(summary: String)
+
+## The GM updated this hero's FX energy (directly or by approving a request).
+signal fx_energy_changed_by_table(source: String, summary: String)
+
+## This player's pending manual FX energy change request was created, updated, or cleared.
+signal fx_energy_request_changed
+
+## The GM rejected this player's manual FX energy change request.
+signal fx_energy_request_rejected(summary: String)
+
 ## The GM asked for a check, or answered one.
 signal check_arrived(check: SkillCheck)
 
@@ -76,6 +94,8 @@ signal attack_cancelled(attack_id: String)
 ## complete; this is what a player scrolls through mid-session.
 const FEED_LENGTH := 60
 const RECONNECT_MAX_DELAY_MS := 10_000
+const RESUME_PROBE_TIMEOUT_MS := 2_000
+const REDISCOVERY_ASK_INTERVAL_MS := 2_500
 
 var transport: EnetTransport
 var identity: PlayerIdentity
@@ -142,8 +162,14 @@ var _staged_attacks: Array = []
 var _simulated_character_state: Dictionary = {}
 var _reconnect_due_msec: int = 0
 var _reconnect_attempts: int = 0
+var _rediscovery: LanDiscovery
+var _rediscovery_last_ask_msec: int = 0
 var _syncing_character := false
 var _pending_trait_grants: Array = []
+var _pending_damage_changes: Array = []
+var pending_durability_request: Dictionary = {}
+var _pending_fx_energy_changes: Array = []
+var pending_fx_energy_request: Dictionary = {}
 
 
 func _apply_without_auto_sync(sections: Array, action: Callable) -> Variant:
@@ -185,6 +211,7 @@ func _init(
 	transport.event_received.connect(_on_event)
 	transport.events_replayed.connect(_on_replay)
 	transport.check_ruled.connect(_on_check_ruled)
+	transport.durability_change_ruled.connect(_on_durability_ruling)
 	transport.round_updated.connect(_on_round_updated)
 	transport.roster_changed.connect(_on_roster_changed)
 	transport.attack_received.connect(_on_attack_received)
@@ -251,8 +278,13 @@ func poll() -> void:
 	if transport == null:
 		return
 	transport.poll()
+	if transport.is_connected_to_table():
+		_stop_rediscovery()
+		return
 	if transport.needs_reconnect() and _reconnect_due_msec <= 0:
 		_schedule_reconnect()
+	if _reconnect_attempts >= 2:
+		_poll_rediscovery()
 	if _reconnect_due_msec <= 0 or Time.get_ticks_msec() < _reconnect_due_msec:
 		return
 	_reconnect_due_msec = 0
@@ -260,23 +292,68 @@ func poll() -> void:
 		_schedule_reconnect()
 
 
+func _poll_rediscovery() -> void:
+	var wanted_cid := campaign_id()
+	if wanted_cid.is_empty():
+		return
+	if _rediscovery == null:
+		_rediscovery = LanDiscovery.new()
+		_rediscovery.host_found.connect(_on_rediscovery_host_found)
+		if _rediscovery.search() != OK:
+			_rediscovery = null
+			return
+		_rediscovery_last_ask_msec = 0
+	var now := Time.get_ticks_msec()
+	if _rediscovery_last_ask_msec == 0 or now - _rediscovery_last_ask_msec >= REDISCOVERY_ASK_INTERVAL_MS:
+		_rediscovery_last_ask_msec = now
+		_rediscovery.ask()
+	_rediscovery.poll()
+
+
+func _on_rediscovery_host_found(address: String, port: int, _found_name: String, found_campaign_id: String) -> void:
+	if transport == null or transport.is_connected_to_table():
+		_stop_rediscovery()
+		return
+	if found_campaign_id.is_empty() or found_campaign_id != campaign_id():
+		return
+	if address != transport.remote_address() or port != transport.remote_port():
+		transport.update_remote_address(address, port)
+		if identity != null:
+			identity.remember_active_table(
+				address, port, found_campaign_id, campaign_name,
+				doc.source_file if doc != null else ""
+			)
+	_reconnect_attempts = 0
+	_reconnect_due_msec = 0
+	if transport.reconnect() != OK:
+		_schedule_reconnect()
+	changed.emit()
+
+
+func _stop_rediscovery() -> void:
+	if _rediscovery != null:
+		_rediscovery.stop()
+		_rediscovery = null
+	_rediscovery_last_ask_msec = 0
+
+
 ## Called when the app returns to the foreground after mobile app switching.
 ##
-## Reconnects immediately if the socket dropped while suspended (bypassing
-## backoff), or probes the existing connection so a socket silently killed by
-## the OS is detected and replaced within seconds.
+## Reconnects immediately if the socket dropped or stalled while suspended
+## (bypassing backoff), or probes the existing connection with a short timeout
+## so a socket silently killed by the OS is detected and replaced right away.
 func on_app_resumed() -> void:
 	if transport == null:
 		return
-	if transport.needs_reconnect() or transport.is_connecting():
+	if transport.is_connected_to_table():
+		transport.probe_connection(RESUME_PROBE_TIMEOUT_MS)
+		return
+	if transport.can_reconnect():
 		_reconnect_attempts = 0
 		_reconnect_due_msec = 0
 		if transport.reconnect() != OK:
 			_schedule_reconnect()
 		changed.emit()
-		return
-	if transport.is_connected_to_table():
-		transport.probe_connection()
 
 
 # --- The committed character -----------------------------------------------
@@ -305,6 +382,18 @@ func commit(character_doc: CharacterDoc) -> Dictionary:
 		for grant_payload in queued:
 			if typeof(grant_payload) == TYPE_DICTIONARY:
 				_apply_perk_flaw_grant(grant_payload)
+	if not _pending_damage_changes.is_empty():
+		var queued_dmg := _pending_damage_changes.duplicate(true)
+		_pending_damage_changes.clear()
+		for dmg_payload in queued_dmg:
+			if typeof(dmg_payload) == TYPE_DICTIONARY:
+				_apply_table_damage_change(dmg_payload)
+	if not _pending_fx_energy_changes.is_empty():
+		var queued_fx := _pending_fx_energy_changes.duplicate(true)
+		_pending_fx_energy_changes.clear()
+		for fx_payload in queued_fx:
+			if typeof(fx_payload) == TYPE_DICTIONARY:
+				_apply_table_fx_energy_change(fx_payload)
 	push_character()
 	changed.emit()
 	return applied
@@ -359,6 +448,139 @@ func push_character() -> void:
 	if doc == null or transport == null:
 		return
 	transport.send_character(CharacterSnapshot.of_doc(doc))
+
+
+func has_pending_durability_request() -> bool:
+	return not pending_durability_request.is_empty()
+
+
+## Propose a manual durability edit to the GM while connected at a table.
+##
+## The character document stays untouched until the GM accepts; if the proposed
+## state matches the committed state again, any pending request is cancelled.
+func request_durability_change(after_damage: Dictionary, after_temp: Dictionary = {}) -> bool:
+	if doc == null or transport == null or not is_connected_to_table():
+		return false
+	var raw := doc.raw()
+	var before_damage: Dictionary = {}
+	var raw_dmg: Dictionary = raw.get("damage", {}) if typeof(raw.get("damage")) == TYPE_DICTIONARY else {}
+	var max_dur: Dictionary = rules.durability(raw) if rules != null else {}
+	var clean_after_dmg: Dictionary = {}
+	for track in ["stun", "wound", "mortal", "fatigue"]:
+		var prev_val := maxi(0, AlternityNum.as_int(raw_dmg.get(track, 0)))
+		before_damage[track] = prev_val
+		var next_val := maxi(0, AlternityNum.as_int(after_damage.get(track, prev_val)))
+		var cap := AlternityNum.as_int(max_dur.get(track, 0))
+		if cap > 0:
+			next_val = mini(next_val, cap)
+		clean_after_dmg[track] = next_val
+	var before_temp: Dictionary = raw.get("temporary_durability", {}).duplicate(true) if typeof(raw.get("temporary_durability")) == TYPE_DICTIONARY else {}
+	var clean_after_temp: Dictionary = after_temp.duplicate(true) if typeof(after_temp) == TYPE_DICTIONARY else {}
+	if not clean_after_temp.is_empty():
+		var s := AlternityNum.as_int(clean_after_temp.get("stun", 0))
+		var w := AlternityNum.as_int(clean_after_temp.get("wound", 0))
+		var m := AlternityNum.as_int(clean_after_temp.get("mortal", 0))
+		var f := AlternityNum.as_int(clean_after_temp.get("fatigue", 0))
+		var ms := AlternityNum.as_int(clean_after_temp.get("max_stun", 0))
+		var mw := AlternityNum.as_int(clean_after_temp.get("max_wound", 0))
+		var mm := AlternityNum.as_int(clean_after_temp.get("max_mortal", 0))
+		var mf := AlternityNum.as_int(clean_after_temp.get("max_fatigue", 0))
+		if s >= ms and w >= mw and m >= mm and f >= mf:
+			clean_after_temp.clear()
+	var summary := CampaignSession.describe_damage_diff(before_damage, clean_after_dmg, before_temp, clean_after_temp)
+	if summary.is_empty():
+		cancel_durability_request()
+		return false
+	var req_id := String(pending_durability_request.get("request_id", ""))
+	if req_id.is_empty():
+		req_id = CampaignSession.new_id()
+	pending_durability_request = {
+		"category": "durability",
+		"request_id": req_id,
+		"player_id": transport.local_player_id(),
+		"character_name": doc.get_hero_name(),
+		"before_damage": before_damage,
+		"after_damage": clean_after_dmg,
+		"before_temp": before_temp,
+		"after_temp": clean_after_temp,
+		"summary": summary,
+		"at": int(Time.get_unix_time_from_system()),
+	}
+	transport.request_durability_change(pending_durability_request)
+	durability_request_changed.emit()
+	changed.emit()
+	return true
+
+
+## Withdraw a pending manual durability change request before the GM rules on it.
+func cancel_durability_request(notify_host: bool = true) -> void:
+	if pending_durability_request.is_empty():
+		return
+	var req_id := String(pending_durability_request.get("request_id", ""))
+	pending_durability_request.clear()
+	if notify_host and transport != null and is_connected_to_table():
+		transport.request_durability_change({
+			"category": "durability",
+			"request_id": req_id,
+			"cancelled": true,
+		})
+	durability_request_changed.emit()
+	changed.emit()
+
+
+func has_pending_fx_energy_request() -> bool:
+	return not pending_fx_energy_request.is_empty()
+
+
+## Propose a manual FX energy change to the GM while connected at a table.
+##
+## The character document stays untouched until the GM accepts; returning the
+## value to the committed count cancels any pending request.
+func request_fx_energy_change(after_used: int) -> bool:
+	if doc == null or rules == null or rules.fx == null or transport == null or not is_connected_to_table():
+		return false
+	var pool: Dictionary = rules.fx.fx_energy(doc.raw().duplicate(true))
+	var spendable := AlternityNum.as_int(pool.get("spendable", 0))
+	var before_used := AlternityNum.as_int(pool.get("used", 0))
+	var clean_after := clampi(after_used, 0, maxi(0, spendable))
+	if clean_after == before_used:
+		cancel_fx_energy_request()
+		return false
+	var req_id := String(pending_fx_energy_request.get("request_id", ""))
+	if req_id.is_empty():
+		req_id = CampaignSession.new_id()
+	var summary := "FX Energy spent %d -> %d" % [before_used, clean_after]
+	pending_fx_energy_request = {
+		"category": "fx_energy",
+		"request_id": req_id,
+		"player_id": transport.local_player_id(),
+		"character_name": doc.get_hero_name(),
+		"before_energy_used": before_used,
+		"after_energy_used": clean_after,
+		"spendable": spendable,
+		"summary": summary,
+		"at": int(Time.get_unix_time_from_system()),
+	}
+	transport.request_durability_change(pending_fx_energy_request)
+	fx_energy_request_changed.emit()
+	changed.emit()
+	return true
+
+
+## Withdraw a pending manual FX energy change request before the GM rules on it.
+func cancel_fx_energy_request(notify_host: bool = true) -> void:
+	if pending_fx_energy_request.is_empty():
+		return
+	var req_id := String(pending_fx_energy_request.get("request_id", ""))
+	pending_fx_energy_request.clear()
+	if notify_host and transport != null and is_connected_to_table():
+		transport.request_durability_change({
+			"category": "fx_energy",
+			"request_id": req_id,
+			"cancelled": true,
+		})
+	fx_energy_request_changed.emit()
+	changed.emit()
 
 
 # --- Talking to the table --------------------------------------------------
@@ -422,6 +644,7 @@ func leave() -> void:
 			[transport.event_received, _on_event],
 			[transport.events_replayed, _on_replay],
 			[transport.check_ruled, _on_check_ruled],
+			[transport.durability_change_ruled, _on_durability_ruling],
 			[transport.round_updated, _on_round_updated],
 			[transport.roster_changed, _on_roster_changed],
 			[transport.attack_received, _on_attack_received],
@@ -437,9 +660,14 @@ func leave() -> void:
 		transport = null
 	# Break the RefCounted cycle (TableSession -> doc -> changed -> TableSession).
 	doc = null
+	_stop_rediscovery()
 	_reconnect_due_msec = 0
 	_reconnect_attempts = 0
 	_pending_trait_grants.clear()
+	_pending_damage_changes.clear()
+	pending_durability_request.clear()
+	_pending_fx_energy_changes.clear()
+	pending_fx_energy_request.clear()
 
 
 # --- Incoming --------------------------------------------------------------
@@ -459,16 +687,28 @@ func _schedule_reconnect() -> void:
 
 
 func _on_transport_connected(player_id: String, is_reconnect: bool) -> void:
+	_stop_rediscovery()
 	_reconnect_due_msec = 0
 	_reconnect_attempts = 0
 	if identity != null and transport != null:
 		identity.remember(campaign_id(), player_id, transport.last_seen_seq(), campaign_name)
+		if not transport.remote_address().is_empty():
+			identity.remember_active_table(
+				transport.remote_address(),
+				transport.remote_port(),
+				campaign_id(),
+				campaign_name,
+				doc.source_file if doc != null else ""
+			)
 	_recover_staged_attacks()
 	if is_reconnect and doc != null:
 		_apply_campaign_rules()
 		push_character()
-	if is_reconnect:
-		changed.emit()
+		if not pending_durability_request.is_empty() and transport != null:
+			transport.request_durability_change(pending_durability_request)
+		if not pending_fx_energy_request.is_empty() and transport != null:
+			transport.request_durability_change(pending_fx_energy_request)
+	changed.emit()
 
 func _on_event(event: Dictionary) -> void:
 	_absorb(event)
@@ -501,6 +741,29 @@ func _on_check_ruled(data: Dictionary) -> void:
 	changed.emit()
 
 
+func _on_durability_ruling(ruling: Dictionary) -> void:
+	var approved := bool(ruling.get("approved", false))
+	var category := String(ruling.get("category", "durability"))
+	if category == "fx_energy":
+		var fx_summary := String(ruling.get("summary", pending_fx_energy_request.get("summary", ""))).strip_edges()
+		var had_fx_pending := not pending_fx_energy_request.is_empty()
+		pending_fx_energy_request.clear()
+		if had_fx_pending:
+			fx_energy_request_changed.emit()
+		if not approved:
+			fx_energy_request_rejected.emit(fx_summary)
+		changed.emit()
+		return
+	var summary := String(ruling.get("summary", pending_durability_request.get("summary", ""))).strip_edges()
+	var had_pending := not pending_durability_request.is_empty()
+	pending_durability_request.clear()
+	if had_pending:
+		durability_request_changed.emit()
+	if not approved:
+		durability_request_rejected.emit(summary)
+	changed.emit()
+
+
 ## Dismiss a check called by the GM without rolling it.
 func dismiss_called_check(check: SkillCheck) -> void:
 	if check == null:
@@ -530,10 +793,20 @@ func _on_round_updated(data: Dictionary) -> void:
 		return
 
 	var incoming_round := ActionRound.from_dict(data)
+	var is_new_round: bool = (active_round == null or active_round.round_id != incoming_round.round_id)
 	if active_round != null:
 		if active_round.round_id != incoming_round.round_id or active_round.phase() != incoming_round.phase() or active_round.state != incoming_round.state:
 			commit_staged_damage()
 	active_round = incoming_round
+	# Beyond Science p. 82: any stun damage a zombie takes vanishes at the start
+	# of the next combat round. Trigger automatically when advancing into round 2+.
+	if is_new_round and incoming_round.number > 1 and doc != null and rules != null and rules.companions != null:
+		var cleared: Array = doc.apply([CharacterDoc.COMPANIONS], func(c):
+			return rules.companions.clear_round_stun(c))
+		if not cleared.is_empty():
+			if store != null:
+				store.save(doc)
+			push_character()
 	round_changed.emit()
 	changed.emit()
 
@@ -701,6 +974,8 @@ func apply_attack(attack: CombatAttack, absorbed: int, parried: bool = false) ->
 		))
 	if store != null:
 		store.save(doc)
+	if not pending_durability_request.is_empty():
+		cancel_durability_request()
 	if identity != null:
 		identity.remember_attack_applied(cid, attack.to_dict(), absorbed, outcome, parried, char_key, my_pid)
 		identity.remember_attack_committed(cid, attack.attack_id)
@@ -756,6 +1031,8 @@ func commit_staged_damage() -> Dictionary:
 				identity.remember_attack_committed(cid, attack_id, false)
 			if not committed_attack_ids.is_empty():
 				identity.flush()
+	if not pending_durability_request.is_empty():
+		cancel_durability_request()
 	push_character()
 	changed.emit()
 	return {"ok": true, "committed_ids": committed_attack_ids}
@@ -893,11 +1170,28 @@ func knockout_check_for(attack: CombatAttack) -> Dictionary:
 	return rules.amazing_damage_knockout(doc.raw(), attack.degree, degraded)
 
 
-## Whether the round is waiting on this device's action check.
-func owes_action_check() -> bool:
+## All combatants controlled by this device (the hero plus any owned companions in the fight).
+func my_combatants() -> Array:
 	if active_round == null or transport == null:
-		return false
-	return active_round.awaiting_checks().has(transport.local_player_id())
+		return []
+	return active_round.combatants_controlled_by(transport.local_player_id())
+
+
+## Controlled combatants (hero and/or companions) that still owe an action check this round.
+func controlled_awaiting_checks() -> Array:
+	if active_round == null or transport == null:
+		return []
+	var awaiting := active_round.awaiting_checks()
+	var out: Array = []
+	for entry in my_combatants():
+		if awaiting.has(String(entry.get("id", ""))):
+			out.append(entry)
+	return out
+
+
+## Whether the round is waiting on this device's action check (hero or owned companion).
+func owes_action_check() -> bool:
+	return not controlled_awaiting_checks().is_empty()
 
 
 ## Where this device stands in the fight, or {} when it is not in one.
@@ -907,31 +1201,40 @@ func my_combatant() -> Dictionary:
 	return active_round.combatant(transport.local_player_id())
 
 
-## Whether it is this device's turn in the phase now running.
+## Whether it is this device's turn (hero or owned companion) in the phase now running.
 func acting_now() -> bool:
 	if active_round == null or transport == null:
 		return false
+	if active_round.state != ActionRound.STATE_ACTIVE:
+		return false
+	if active_round.player_scoped:
+		return not active_round.current_actor().is_empty()
+	var my_id := transport.local_player_id()
+	var curr_phase := active_round.phase()
 	for entry in active_round.acting_now():
-		if String(entry.get("id", "")) == transport.local_player_id():
+		var cid := String(entry.get("id", ""))
+		if active_round.is_controlled_by(cid, my_id) and active_round.status_in_phase(cid, curr_phase) == ActionRound.STATUS_WAITING:
 			return true
 	return false
 
 
-## Tell the GM this character is dodging, and how well.
+## Tell the GM this character (or an owned companion) is dodging, and how well.
 ##
 ## Sent rather than applied: the dodge is a step penalty on every attack against
 ## them for the rest of the round, and the GM's device is the one rolling those
 ## attacks. The local copy of the round is updated too, so the board says so
 ## without waiting for the GM to send it back.
-func send_dodge(check: SkillCheck) -> void:
+func send_dodge(check: SkillCheck, combatant_id: String = "") -> void:
 	if transport == null or check == null:
 		return
+	var target_id := combatant_id if not combatant_id.is_empty() else transport.local_player_id()
 	var degree := check.degree()
 	if active_round != null:
-		active_round.declare_dodge(transport.local_player_id(), degree)
+		active_round.declare_dodge(target_id, degree)
 		round_changed.emit()
 	transport.send_defence({
 		"round_id": active_round.round_id if active_round != null else "",
+		"combatant_id": target_id,
 		"kind": "dodge",
 		"degree": degree,
 		"roll": AlternityNum.as_int(check.result.get("total", 0)),
@@ -1033,15 +1336,16 @@ func is_dodging() -> bool:
 	return active_round.is_dodging(transport.local_player_id())
 
 
-## Send the action check this device just rolled.
-func send_action_check(check: SkillCheck, expected_round_id: String = "") -> void:
+## Send the action check this device just rolled (for hero or owned companion).
+func send_action_check(check: SkillCheck, expected_round_id: String = "", combatant_id: String = "") -> void:
 	if transport == null or check == null:
 		return
 	if not expected_round_id.is_empty() and (active_round == null or active_round.round_id != expected_round_id):
 		return
+	var target_id := combatant_id if not combatant_id.is_empty() else transport.local_player_id()
 	if active_round != null:
 		active_round.record_check(
-			transport.local_player_id(),
+			target_id,
 			check.degree(),
 			check.ordinary,
 			AlternityNum.as_int(check.result.get("total", 0)),
@@ -1051,6 +1355,7 @@ func send_action_check(check: SkillCheck, expected_round_id: String = "") -> voi
 		changed.emit()
 	transport.send_action_check({
 		"round_id": active_round.round_id if active_round != null else "",
+		"combatant_id": target_id,
 		"degree": check.degree(),
 		"check_score": check.ordinary,
 		"roll": AlternityNum.as_int(check.result.get("total", 0)),
@@ -1084,6 +1389,12 @@ func _absorb(event: Dictionary) -> void:
 		return
 	if kind == CampaignSession.EVENT_PERK_FLAW_GRANT:
 		_absorb_perk_flaw_grant(event)
+		return
+	if kind == CampaignSession.EVENT_DAMAGE_CHANGE:
+		_absorb_damage_change(event)
+		return
+	if kind == CampaignSession.EVENT_FX_ENERGY_CHANGE:
+		_absorb_fx_energy_change(event)
 		return
 	if kind == CampaignSession.EVENT_AP_SET:
 		if transport != null and String(event.get("player_id", "")) == transport.local_player_id() and doc != null:
@@ -1173,6 +1484,85 @@ func _apply_perk_flaw_grant(payload: Dictionary) -> void:
 	perk_flaw_applied.emit(trait_kind, opt_name, reason)
 
 
+## The GM changed this hero's durability directly or approved a durability request.
+func _absorb_damage_change(event: Dictionary) -> void:
+	if transport == null or String(event.get("player_id", "")) != transport.local_player_id():
+		return
+	var payload: Dictionary = event.get("payload", {}) if typeof(event.get("payload")) == TYPE_DICTIONARY else {}
+	if payload.is_empty():
+		return
+	if doc == null:
+		_pending_damage_changes.append(payload.duplicate(true))
+		return
+	_apply_table_damage_change(payload)
+
+
+func _apply_table_damage_change(payload: Dictionary) -> void:
+	if doc == null:
+		return
+	var new_damage: Dictionary = payload.get("damage", {}) if typeof(payload.get("damage")) == TYPE_DICTIONARY else {}
+	var has_temp := payload.has("temporary_durability")
+	var new_temp: Dictionary = payload.get("temporary_durability", {}) if typeof(payload.get("temporary_durability")) == TYPE_DICTIONARY else {}
+	var had_pending := not pending_durability_request.is_empty()
+	pending_durability_request.clear()
+	_apply_without_auto_sync([CharacterDoc.DAMAGE], func(character: Dictionary):
+		var tracks: Dictionary = character.get("damage", {}) if typeof(character.get("damage")) == TYPE_DICTIONARY else {}
+		for track in ["stun", "wound", "mortal", "fatigue"]:
+			if new_damage.has(track):
+				tracks[track] = maxi(0, AlternityNum.as_int(new_damage.get(track, 0)))
+		character["damage"] = tracks
+		if has_temp:
+			if new_temp.is_empty():
+				character.erase("temporary_durability")
+			else:
+				character["temporary_durability"] = new_temp.duplicate(true)
+		if rules != null:
+			rules.clamp_trackers(character)
+	)
+	if store != null:
+		store.save(doc)
+	if had_pending:
+		durability_request_changed.emit()
+	push_character()
+	damage_changed_by_table.emit(
+		String(payload.get("source", "gm")),
+		String(payload.get("summary", "Durability updated"))
+	)
+
+
+## The GM changed this hero's FX energy directly or approved an FX energy request.
+func _absorb_fx_energy_change(event: Dictionary) -> void:
+	if transport == null or String(event.get("player_id", "")) != transport.local_player_id():
+		return
+	var payload: Dictionary = event.get("payload", {}) if typeof(event.get("payload")) == TYPE_DICTIONARY else {}
+	if payload.is_empty():
+		return
+	if doc == null:
+		_pending_fx_energy_changes.append(payload.duplicate(true))
+		return
+	_apply_table_fx_energy_change(payload)
+
+
+func _apply_table_fx_energy_change(payload: Dictionary) -> void:
+	if doc == null or rules == null or rules.fx == null:
+		return
+	var new_used := maxi(0, AlternityNum.as_int(payload.get("energy_used", 0)))
+	var had_pending := not pending_fx_energy_request.is_empty()
+	pending_fx_energy_request.clear()
+	_apply_without_auto_sync([CharacterDoc.FX], func(character: Dictionary):
+		rules.fx.set_energy_used(character, new_used)
+	)
+	if store != null:
+		store.save(doc)
+	if had_pending:
+		fx_energy_request_changed.emit()
+	push_character()
+	fx_energy_changed_by_table.emit(
+		String(payload.get("source", "gm")),
+		String(payload.get("summary", "FX energy updated"))
+	)
+
+
 ## A buff or beneficial skill (e.g. Fortitude) arrived for this character.
 func _absorb_buff(event: Dictionary) -> void:
 	var payload: Dictionary = event.get("payload", {}) if typeof(event.get("payload")) == TYPE_DICTIONARY else {}
@@ -1218,6 +1608,8 @@ func _end_the_scene() -> void:
 		return rules.combat.end_scene(character))
 	if store != null:
 		store.save(doc)
+	if not pending_durability_request.is_empty():
+		cancel_durability_request()
 	push_character()
 	scene_ended.emit(cleared)
 

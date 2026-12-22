@@ -472,6 +472,7 @@ func _unarmed_attack_form(character: Dictionary) -> Dictionary:
 
 	return {
 		"name": attack_name,
+		"skill_id": skill_id,
 		"score": _score_text(score),
 		"base_die": _get_parent().action_step_die(AlternityNum.as_int(score.get("step", 1))),
 		"type": "LI/O",
@@ -587,15 +588,24 @@ func _weapon_attack_form(character: Dictionary, item: Dictionary) -> Dictionary:
 		var accuracy: int = AlternityNum.as_int(combat.get("accuracy", 0))
 		score["step"] = AlternityNum.as_int(score.get("step", 1)) + accuracy
 	var damage := String(combat.get("damage", ""))
-	if bool(combat.get("strength_based", false)):
+	var is_area_thrown: bool = _get_parent().combat.is_area_thrown_weapon(item)
+	if bool(combat.get("strength_based", false)) and not is_area_thrown:
 		var abilities: Dictionary = _get_parent().effective_abilities(character)
 		damage = _damage_with_bonus(damage, strength_damage_bonus(AlternityNum.as_int(abilities.get("STR", 10))))
+	var range_text := String(combat.get("range", ""))
+	var is_thrown_weapon := bool(combat.get("thrown", false)) or AlternityNum.as_int(combat.get("skill_id", -1)) == AlternityRulesCombat.SKILL_THROW
+	if is_thrown_weapon and (range_text.strip_edges().is_empty() or range_text.to_lower().contains("str")):
+		var tr: Dictionary = _get_parent().combat.thrown_ranges(character)
+		range_text = "%d/%d/%d m (STR %d)" % [tr["short"], tr["medium"], tr["long"], tr["str"]]
 	return {
+		"item_id": String(item.get("id", "")),
 		"name": String(item.get("name", "Weapon")),
+		"skill_id": AlternityNum.as_int(combat.get("skill_id", -1)),
+		"thrown": is_thrown_weapon,
 		"score": _score_text(score),
 		"base_die": _get_parent().action_step_die(AlternityNum.as_int(score.get("step", 0))),
 		"type": String(combat.get("damage_type", combat.get("type", ""))),
-		"range": String(combat.get("range", "")),
+		"range": range_text,
 		"damage": damage,
 		"hide": _dash_for_empty_or_hidden(combat.get("hide", "")),
 		"clip_size": _dash_for_empty_or_zero(combat.get("clip_size", "")),

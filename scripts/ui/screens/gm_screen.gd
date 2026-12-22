@@ -53,6 +53,7 @@ const CHARACTER_VIEW_ROUTE := preload("res://scenes/ui/routes/character_view_rou
 const COMBAT_ATTACK_ROUTE := preload("res://scenes/ui/routes/combat_attack_route.tscn")
 const COMBAT_BLAST_ROUTE := preload("res://scenes/ui/routes/combat_blast_route.tscn")
 const DICE_TRAY_ROUTE := preload("res://scenes/ui/routes/dice_tray_route.tscn")
+const KNOWN_NPC_NOTE_ROUTE := preload("res://scenes/ui/routes/known_npc_note_route.tscn")
 const SKILL_PICK_ROUTE := preload("res://scenes/ui/routes/skill_pick_route.tscn")
 const TABLE_SETTINGS_ROUTE := preload("res://scenes/ui/routes/table_settings_route.tscn")
 const PERKS_FLAWS_TAB_SCRIPT := preload("res://scripts/ui/tabs/tab_perks_flaws.gd")
@@ -75,6 +76,9 @@ var _presence_clock: float = 0.0
 ## once, and the second must not silently replace the first.
 var _pending_checks: Array = []
 
+## Player manual durability change requests awaiting GM Accept/Reject.
+var _pending_durability: Array = []
+
 ## The fight in progress, or null. Held here for convenience; the campaign is
 ## where it actually lives, so a screen rebuild picks it back up.
 var _fight: ActionRound
@@ -85,6 +89,8 @@ var _combat_body: VBoxContainer
 
 var _title: Label
 var _status: Label
+var _durability_alerts_section: Control
+var _durability_alerts_list: VBoxContainer
 var _checks_list: VBoxContainer
 var _checks_note: Label
 var _shortcut_row: GridContainer
@@ -125,6 +131,7 @@ func setup(
 	_host.event_processed.connect(_on_host_event_processed)
 	_host.character_received.connect(_on_character_received)
 	_host.check_requested.connect(_on_check_requested)
+	_host.durability_change_requested.connect(_on_durability_change_requested)
 	_host.action_check_received.connect(_on_action_check_received)
 	_host.attack_resolved.connect(_on_attack_resolved)
 	_host.defence_declared.connect(_on_defence_declared)
@@ -135,6 +142,7 @@ func setup(
 	for stored_check in _session.check_requests():
 		if typeof(stored_check) == TYPE_DICTIONARY:
 			_pending_checks.append(SkillCheck.from_dict(stored_check))
+	_pending_durability = _session.durability_requests()
 	# The fight lives on the campaign, so a screen rebuilt for a theme change or
 	# reopened next week picks it back up rather than losing whose turn it is.
 	_adopt_stored_round()
@@ -163,6 +171,7 @@ func _build() -> void:
 	var column := Widgets.page_column(root_box, _is_wide())
 	column.add_theme_constant_override("separation", 20)
 
+	_build_durability_alerts(column)
 	_build_combat(column)
 	_build_checks(column)
 	_build_roster(column)
@@ -223,6 +232,19 @@ func _build_header(parent: Container) -> void:
 	row.add_child(settings)
 
 
+func _build_durability_alerts(parent: Container) -> void:
+	var host := VBoxContainer.new()
+	host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	host.visible = false
+	parent.add_child(host)
+	_durability_alerts_section = host
+	var section := Widgets.section(host, "Sheet approvals", _palette)
+	_durability_alerts_list = VBoxContainer.new()
+	_durability_alerts_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_durability_alerts_list.add_theme_constant_override("separation", Widgets.GAP_ROW)
+	section.add_child(_durability_alerts_list)
+
+
 ## The fight, when there is one.
 ##
 ## Above Checks because during a fight this is the thing with people waiting on
@@ -247,6 +269,7 @@ func _render_combat() -> void:
 		var heading := Widgets.text(_combat_body, _fight.describe(), _palette)
 		heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		heading.custom_minimum_size.x = 1
+		_build_current_turn_card(_combat_body)
 		_combat_body.add_child(_small_button("Open encounter", _open_encounter))
 	encounter_changed.emit()
 
@@ -449,6 +472,7 @@ func _render_waiting_for_checks() -> void:
 
 ## Who acts in this phase, in the order they act.
 func _render_acting_order() -> void:
+	_build_current_turn_card(_combat_body)
 	var acting: Array = _fight.acting_now()
 	if acting.is_empty():
 		Widgets.muted_text(
@@ -608,13 +632,135 @@ func _combat_row(line: String, player_id: String) -> void:
 				undo_btn.tooltip_text = "Undo manual %s" % ("Done" if st == ActionRound.STATUS_COMPLETED else "Pass")
 				controls.add_child(undo_btn)
 
+	if _session.npcs.has(player_id):
+		var act_as_btn := _small_button("Attack with", _on_attack_with_pressed.bind(player_id))
+		act_as_btn.name = "AttackWithNpcButton_" + player_id
+		act_as_btn.custom_minimum_size = Vector2(96, 32)
+		act_as_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+		act_as_btn.tooltip_text = "Make this NPC attack a player or another NPC"
+		act_as_btn.add_theme_stylebox_override("normal", Widgets.flat_style(_palette.surface_soft, _palette.accent, 6))
+		act_as_btn.add_theme_color_override("font_color", _palette.accent)
+		controls.add_child(act_as_btn)
+
+		var sheet_btn := _small_button("Sheet", _open_npc.bind(player_id))
+		sheet_btn.name = "NpcSheetCombatButton_" + player_id
+		sheet_btn.custom_minimum_size = Vector2(68, 32)
+		sheet_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+		sheet_btn.tooltip_text = "Open this NPC's sheet, skills, and FX"
+		controls.add_child(sheet_btn)
+
 	var attack := _small_button("Attack", _on_attack_pressed.bind(player_id))
 	attack.custom_minimum_size = Vector2(80, 32)
 	attack.size_flags_horizontal = Control.SIZE_SHRINK_END
+	attack.tooltip_text = "Resolve an attack targeting this combatant"
 	# Nothing to attack with until the target's device has sent a character: the
 	# armor, the toughness and the resistance all come off their sheet.
 	attack.disabled = not CharacterSnapshot.is_usable(_combat_snapshot(player_id))
 	controls.add_child(attack)
+
+
+## Prominent spotlight card for whichever combatant is currently up to act,
+## giving the GM one-tap access to Attack with NPC, Open sheet, Done, and Pass.
+func _build_current_turn_card(parent: Container) -> void:
+	if _fight == null or _fight.state != ActionRound.STATE_ACTIVE:
+		return
+	var current: Dictionary = _fight.current_actor()
+	if current.is_empty():
+		return
+	var cid := String(current.get("id", ""))
+	var cname := String(current.get("name", "Character"))
+	var is_npc := _session.npcs.has(cid) or String(current.get("kind", "")) == ActionRound.KIND_NPC
+	var portrait_b64 := String(current.get("portrait", ""))
+	if portrait_b64.is_empty() and _session.npcs.has(cid):
+		portrait_b64 = String(_session.npcs[cid].get("portrait", ""))
+
+	var panel := PanelContainer.new()
+	panel.name = "CurrentTurnCard"
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.add_theme_stylebox_override("panel", Widgets.flat_style(_palette.surface_soft, _palette.accent, 8, true))
+	parent.add_child(panel)
+
+	var margin := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 10)
+	panel.add_child(margin)
+
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", Widgets.GAP_TIGHT)
+	margin.add_child(col)
+
+	var top := HBoxContainer.new()
+	top.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_theme_constant_override("separation", Widgets.GAP_ROW)
+	col.add_child(top)
+
+	PortraitView.add_to(top, portrait_b64, cname, _palette, 48)
+
+	var info := VBoxContainer.new()
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	info.add_theme_constant_override("separation", 2)
+	top.add_child(info)
+
+	var title_lbl := Widgets.text(
+		info,
+		"Acting now: %s%s" % [cname, " (NPC)" if is_npc else ""],
+		_palette,
+		Widgets.FONT_SUBHEADING,
+		_palette.accent
+	)
+	title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title_lbl.custom_minimum_size = Vector2(1, 0)
+
+	var rem := _fight.actions_remaining(cid)
+	var sub_lbl := Widgets.muted_text(
+		info,
+		"%s phase · %d action%s remaining" % [_fight.phase_name(), rem, "" if rem == 1 else "s"],
+		_palette,
+		Widgets.FONT_CAPTION
+	)
+	sub_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	sub_lbl.custom_minimum_size = Vector2(1, 0)
+
+	var actions := HFlowContainer.new()
+	actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	actions.add_theme_constant_override("h_separation", Widgets.GAP_TIGHT)
+	actions.add_theme_constant_override("v_separation", Widgets.GAP_TIGHT)
+	col.add_child(actions)
+
+	var attack_label := "Attack with NPC" if is_npc else "Attack as hero"
+	var attack_as := _small_button(attack_label, _on_attack_with_pressed.bind(cid))
+	attack_as.name = "CurrentTurnAttackWithButton"
+	attack_as.clip_text = false
+	attack_as.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	attack_as.custom_minimum_size = Vector2(0, 36)
+	Widgets.apply_button_style(attack_as, _palette.surface, _palette.accent, 6)
+	attack_as.add_theme_color_override("font_color", _palette.accent)
+	actions.add_child(attack_as)
+
+	if is_npc and _session.npcs.has(cid):
+		var open_sheet := _small_button("Open sheet", _open_npc.bind(cid))
+		open_sheet.name = "CurrentTurnNpcSheetButton"
+		open_sheet.clip_text = false
+		open_sheet.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+		open_sheet.custom_minimum_size = Vector2(0, 36)
+		Widgets.apply_button_style(open_sheet, _palette.surface, _palette.border, 6)
+		actions.add_child(open_sheet)
+
+	var cur_round_id := _fight.round_id
+	var cur_phase := _fight.phase()
+	var done_btn := _small_button("Done", _on_act_pressed.bind(cid, cur_round_id, cur_phase))
+	done_btn.clip_text = false
+	done_btn.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	done_btn.custom_minimum_size = Vector2(72, 36)
+	actions.add_child(done_btn)
+
+	var pass_btn := _small_button("Pass", _on_pass_pressed.bind(cid, cur_round_id, cur_phase))
+	pass_btn.clip_text = false
+	pass_btn.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	pass_btn.custom_minimum_size = Vector2(72, 36)
+	actions.add_child(pass_btn)
 
 
 
@@ -664,10 +810,29 @@ func _on_start_combat_pressed() -> void:
 		var snapshot := _combat_snapshot(id)
 		if CharacterSnapshot.is_usable(snapshot):
 			var summary := _summary_of(snapshot)
-			candidates.append({"id": id, "name": _session.character_name_for(id),
+			var hero_char: Dictionary = CharacterSnapshot.character_of(snapshot)
+			var hero_label := _session.character_name_for(id)
+			candidates.append({"id": id, "name": hero_label,
 				"kind": ActionRound.KIND_PLAYER,
 				"actions": AlternityNum.as_int(summary.get("action_check", {}).get("actions", 1), 1),
-				"portrait": String(CharacterSnapshot.character_of(snapshot).get("portrait", ""))})
+				"portrait": String(hero_char.get("portrait", ""))})
+			for comp in _rules.companions.companions_for(hero_char, true):
+				if _rules.companions.companion_is_down(comp):
+					continue
+				var cid := String(comp.get("id", ""))
+				if cid.is_empty():
+					continue
+				var comp_name := String(comp.get("name", "Companion"))
+				var comp_actions := maxi(1, AlternityNum.as_int(comp.get("actions", 1), 1))
+				candidates.append({
+					"id": "%s::%s" % [id, cid],
+					"name": "%s (%s)" % [comp_name, hero_label],
+					"kind": ActionRound.KIND_COMPANION,
+					"owner_player_id": id,
+					"companion_id": cid,
+					"actions": comp_actions,
+					"portrait": "",
+				})
 	for id in _session.npcs:
 		var doc := CharacterDoc.from_dict(_rules, _session.npcs[id])
 		var score: Dictionary = _rules.action_check(doc.raw())
@@ -683,7 +848,14 @@ func _on_start_combat_pressed() -> void:
 		return
 	var fight := ActionRound.new(1)
 	for entry in selected:
-		fight.add_combatant(entry["id"], entry["name"], entry["actions"], entry["kind"])
+		fight.add_combatant(
+			entry["id"],
+			entry["name"],
+			entry["actions"],
+			entry["kind"],
+			String(entry.get("owner_player_id", "")),
+			String(entry.get("companion_id", ""))
+		)
 		fight.combatant(entry["id"])["portrait"] = entry["portrait"]
 	_fight = fight
 	_publish_round()
@@ -704,6 +876,182 @@ func encounter_controls(container: VBoxContainer) -> void:
 	_combat_body = container
 	_render_combat_controls()
 	_combat_body = original
+
+
+func encounter_turn_controls(container: VBoxContainer) -> void:
+	_build_current_turn_card(container)
+
+
+func encounter_card_controls(container: Container, entry: Dictionary) -> void:
+	var cid := String(entry.get("id", ""))
+	if cid.is_empty():
+		return
+	var is_npc := _session.npcs.has(cid) or String(entry.get("kind", "")) == ActionRound.KIND_NPC
+	if is_npc and _session.npcs.has(cid):
+		var atk_btn := _encounter_chip_button("Attack with NPC", _on_attack_with_pressed.bind(cid), true)
+		container.add_child(atk_btn)
+
+		var sheet_btn := _encounter_chip_button("Open sheet", _open_npc.bind(cid))
+		container.add_child(sheet_btn)
+	if CharacterSnapshot.is_usable(_combat_snapshot(cid)):
+		var target_btn := _encounter_chip_button("Attack this target", _on_attack_pressed.bind(cid))
+		container.add_child(target_btn)
+
+
+func _encounter_chip_button(label: String, handler: Callable, accented: bool = false) -> Button:
+	var btn := Button.new()
+	btn.text = label
+	btn.custom_minimum_size = Vector2(0, 34)
+	btn.clip_text = false
+	btn.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	Widgets.apply_button_style(btn, _palette.surface, _palette.accent if accented else _palette.border, 6)
+	if accented:
+		btn.add_theme_color_override("font_color", _palette.accent)
+	btn.pressed.connect(handler)
+	return btn
+
+
+func encounter_checks_controls(container: VBoxContainer) -> void:
+	if _session == null:
+		return
+	var call_btn := Button.new()
+	call_btn.name = "EncounterCallCheckButton"
+	call_btn.text = "Call for a check..."
+	call_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	call_btn.custom_minimum_size = Vector2(0, 38)
+	call_btn.clip_text = true
+	Widgets.apply_button_style(call_btn, _palette.surface_soft, _palette.accent, 6)
+	call_btn.add_theme_color_override("font_color", _palette.text)
+	call_btn.pressed.connect(_on_call_check_pressed)
+	container.add_child(call_btn)
+
+	# --- Pending checks (player requests waiting on GM + GM calls waiting on players) ---
+	var pending_called: Array = _pending_called_check_summaries()
+	var has_pending := not _pending_checks.is_empty() or not pending_called.is_empty()
+	var pending_heading := Widgets.text(
+		container,
+		"Pending (%d)" % (_pending_checks.size() + pending_called.size()) if has_pending else "Pending",
+		_palette,
+		Widgets.FONT_SUBHEADING,
+		_palette.warning if not _pending_checks.is_empty() else _palette.text
+	)
+	pending_heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	pending_heading.custom_minimum_size = Vector2(1, 0)
+
+	if not has_pending:
+		Widgets.muted_text(container, "No pending checks.", _palette, Widgets.FONT_CAPTION)
+	else:
+		for check in _pending_checks:
+			_build_pending_check_card(container, check)
+		for entry in pending_called:
+			var card := PanelContainer.new()
+			card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			card.add_theme_stylebox_override("panel", Widgets.flat_style(_palette.surface_soft, _palette.accent, 6))
+			container.add_child(card)
+
+			var margin := MarginContainer.new()
+			for side in ["left", "right", "top", "bottom"]:
+				margin.add_theme_constant_override("margin_" + side, Widgets.GAP_ROW)
+			card.add_child(margin)
+
+			var box := VBoxContainer.new()
+			box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			box.add_theme_constant_override("separation", Widgets.GAP_TIGHT)
+			margin.add_child(box)
+
+			var title_lbl := Widgets.text(
+				box,
+				"Waiting on %s: %s (%+d step)" % [
+					String(entry.get("targets", "player")),
+					String(entry.get("skill_label", "Skill check")),
+					AlternityNum.as_int(entry.get("gm_step", 0)),
+				],
+				_palette,
+				Widgets.FONT_DETAIL,
+				_palette.accent
+			)
+			title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			title_lbl.custom_minimum_size = Vector2(1, 0)
+			var reason := String(entry.get("reason", "")).strip_edges()
+			if not reason.is_empty():
+				var reason_lbl := Widgets.muted_text(box, reason, _palette, Widgets.FONT_CAPTION)
+				reason_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				reason_lbl.custom_minimum_size = Vector2(1, 0)
+
+	# --- Completed checks (most recent settled rolls) ---
+	var completed: Array = []
+	var recent: Array = _session.recent_events(FEED_LENGTH)
+	recent.reverse()
+	for event in recent:
+		if String(event.get("kind", "")) == CampaignSession.EVENT_ROLL:
+			completed.append(event)
+			if completed.size() >= 8:
+				break
+
+	var comp_heading := Widgets.text(
+		container,
+		"Completed (%d)" % completed.size() if not completed.is_empty() else "Completed",
+		_palette,
+		Widgets.FONT_SUBHEADING,
+		_palette.text
+	)
+	comp_heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	comp_heading.custom_minimum_size = Vector2(1, 0)
+
+	if completed.is_empty():
+		Widgets.muted_text(container, "No completed checks yet.", _palette, Widgets.FONT_CAPTION)
+	else:
+		for event in completed:
+			var entry_row := HBoxContainer.new()
+			entry_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			entry_row.add_theme_constant_override("separation", Widgets.GAP_ROW)
+			container.add_child(entry_row)
+
+			var row := Label.new()
+			row.text = _describe_event(event)
+			row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			row.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			row.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			row.custom_minimum_size = Vector2(1, 0)
+			row.add_theme_color_override("font_color", _palette.text)
+			row.add_theme_font_size_override("font_size", Widgets.FONT_DETAIL)
+			entry_row.add_child(row)
+
+			var details := Widgets.flat_icon_button(
+				preload("res://assets/dice-d20.svg"),
+				_palette,
+				Vector2(30, 30),
+				"View dice rolled",
+				true,
+				5
+			)
+			details.pressed.connect(_open_roll_detail.bind(event))
+			entry_row.add_child(details)
+
+
+func _pending_called_check_summaries() -> Array:
+	var out: Array = []
+	if _session == null:
+		return out
+	for check_id in _session.pending_called_checks:
+		var entry = _session.pending_called_checks[check_id]
+		if typeof(entry) != TYPE_DICTIONARY:
+			continue
+		var check_dict: Dictionary = entry.get("check", {}) if typeof(entry.get("check")) == TYPE_DICTIONARY else {}
+		var waiting: Array = entry.get("waiting_for", []) if typeof(entry.get("waiting_for")) == TYPE_ARRAY else []
+		if waiting.is_empty():
+			continue
+		var names: PackedStringArray = []
+		for pid in waiting:
+			names.append(_player_name(String(pid)))
+		out.append({
+			"check_id": String(check_id),
+			"targets": ", ".join(names),
+			"skill_label": String(check_dict.get("skill_label", "Skill check")),
+			"gm_step": AlternityNum.as_int(check_dict.get("gm_step", 0)),
+			"reason": String(check_dict.get("reason", "")),
+		})
+	return out
 
 
 func _on_resolve_tie_pressed(id: String, other_id: String, expected_round: String, expected_phase: String) -> void:
@@ -996,7 +1344,58 @@ func _on_roll_for_pressed(player_id: String) -> void:
 ## The target's own body is in the to-hit roll all the same, because resisting is
 ## something a body does whether or not its owner is paying attention, and the
 ## GM holds their committed character.
-func _on_attack_pressed(player_id: String) -> void:
+func _on_attack_with_pressed(attacker_id: String) -> void:
+	await _on_attack_pressed("", attacker_id)
+
+
+func _build_attack_target_lists() -> Dictionary:
+	var player_targets: Array = []
+	var player_chars: Dictionary = {}
+	for seat in _session.seats:
+		if bool(seat.get("is_gm", false)):
+			continue
+		var pid := String(seat.get("player_id", ""))
+		var snap := _combat_snapshot(pid)
+		if not CharacterSnapshot.is_usable(snap):
+			continue
+		var hero_name := CharacterSnapshot.hero_name_of(snap)
+		var sub_parts: Array = []
+		if _fight != null and _fight.has_combatant(pid):
+			sub_parts.append("In combat")
+		var pname := String(seat.get("player_name", "")).strip_edges()
+		if not pname.is_empty():
+			sub_parts.append(pname)
+		player_targets.append({
+			"id": pid,
+			"name": hero_name,
+			"subtitle": " · ".join(sub_parts),
+		})
+		player_chars[pid] = CharacterSnapshot.character_of(snap)
+
+	var in_combat_npcs: Array = []
+	var other_npcs: Array = []
+	for id in _session.npcs:
+		var nid := String(id)
+		var nname := String(_session.npcs[nid].get("hero_name", "NPC"))
+		var in_fight := _fight != null and _fight.has_combatant(nid)
+		var entry := {
+			"id": nid,
+			"name": nname,
+			"subtitle": "In combat" if in_fight else "Campaign NPC",
+		}
+		if in_fight:
+			in_combat_npcs.append(entry)
+		else:
+			other_npcs.append(entry)
+
+	return {
+		"player_targets": player_targets,
+		"npc_targets": in_combat_npcs + other_npcs,
+		"players": player_chars,
+	}
+
+
+func _on_attack_pressed(player_id: String, preset_attacker_id: String = "") -> void:
 	var declared_round := _fight.round_id if _fight != null and _fight.state == ActionRound.STATE_ACTIVE else ""
 	var declared_phase := _fight.phase() if not declared_round.is_empty() else ""
 	if _closing_in_flight or (_session != null and _session.is_phase_closing()):
@@ -1005,34 +1404,53 @@ func _on_attack_pressed(player_id: String) -> void:
 		return
 	if _router == null:
 		return
-	var snapshot := _combat_snapshot(player_id)
-	if not CharacterSnapshot.is_usable(snapshot):
-		_status.text = "%s has not committed a character yet." % _player_name(player_id)
-		_status.add_theme_color_override("font_color", _palette.warning)
-		return
-	var target: Dictionary = CharacterSnapshot.character_of(snapshot)
+	var initial_target_name := ""
+	if not player_id.is_empty():
+		var initial_snapshot := _combat_snapshot(player_id)
+		if not CharacterSnapshot.is_usable(initial_snapshot):
+			_status.text = "%s has not committed a character yet." % _player_name(player_id)
+			_status.add_theme_color_override("font_color", _palette.warning)
+			return
+		initial_target_name = CharacterSnapshot.hero_name_of(initial_snapshot)
+
 	var attackers: Dictionary = {}
 	for id in _session.npcs:
-		if _fight != null and _fight.state == ActionRound.STATE_ACTIVE and _fight.has_combatant(id):
-			if _fight.can_act_in(id, _fight.phase()):
-				attackers[id] = _session.npcs[id]
-		elif _session.npcs.has(player_id) or (_fight != null and _fight.has_combatant(id)) or _fight == null or _fight.state != ActionRound.STATE_ACTIVE:
-			attackers[id] = _session.npcs[id]
+		var nid := String(id)
+		if nid == preset_attacker_id:
+			attackers[nid] = _session.npcs[nid]
+		elif _fight != null and _fight.state == ActionRound.STATE_ACTIVE and _fight.has_combatant(nid):
+			if _fight.can_act_in(nid, _fight.phase()):
+				attackers[nid] = _session.npcs[nid]
+		else:
+			attackers[nid] = _session.npcs[nid]
 
-	if _fight != null and _fight.state == ActionRound.STATE_ACTIVE and attackers.is_empty():
-		_status.text = "No NPCs have an action available in %s phase." % _fight.phase_name()
-		_status.add_theme_color_override("font_color", _palette.warning)
-		return
+	var target_lists := _build_attack_target_lists()
+	var active_actor_id := String(_fight.current_actor().get("id", "")) if (_fight != null and _fight.state == ActionRound.STATE_ACTIVE) else ""
 
 	var declaration = await _router.push(COMBAT_ATTACK_ROUTE, {
 		"palette": _palette,
 		"rules": _rules,
 		"target_id": player_id,
-		"target_name": CharacterSnapshot.hero_name_of(snapshot),
+		"target_name": initial_target_name,
 		"npcs": attackers,
+		"players": target_lists["players"],
+		"player_targets": target_lists["player_targets"],
+		"npc_targets": target_lists["npc_targets"],
+		"default_attacker_id": preset_attacker_id,
+		"active_actor_id": active_actor_id,
 	})
 	if not is_instance_valid(self) or typeof(declaration) != TYPE_DICTIONARY:
 		return
+
+	var target_id := String(declaration.get("target_id", player_id)).strip_edges()
+	if target_id.is_empty():
+		target_id = player_id
+	var snapshot := _combat_snapshot(target_id)
+	if not CharacterSnapshot.is_usable(snapshot):
+		_status.text = "%s has not committed a character yet." % _player_name(target_id)
+		_status.add_theme_color_override("font_color", _palette.warning)
+		return
+	var target: Dictionary = CharacterSnapshot.character_of(snapshot)
 
 	var attacker_id := String(declaration.get("attacker_id", ""))
 	if _fight != null and _fight.state == ActionRound.STATE_ACTIVE and not attacker_id.is_empty() and _fight.has_combatant(attacker_id):
@@ -1059,7 +1477,7 @@ func _on_attack_pressed(player_id: String) -> void:
 	# this one coming is not dodging it, however well they rolled.
 	var dodge_step := 0
 	if _fight != null and bool(defence.get("can_dodge", false)):
-		dodge_step = _rules.combat.dodge_step(_fight.dodge_of(player_id))
+		dodge_step = _rules.combat.dodge_step(_fight.dodge_of(target_id))
 		steps += dodge_step
 
 	declaration["target_defence"] = defence.duplicate(true)
@@ -1081,7 +1499,7 @@ func _on_attack_pressed(player_id: String) -> void:
 		String(declaration.get("firepower", "O")),
 	])
 	var attack := CombatAttack.declare(
-		player_id,
+		target_id,
 		String(declaration.get("attacker_name", "Character")),
 		String(declaration.get("weapon_name", "an attack")),
 		degree,
@@ -1373,10 +1791,15 @@ func _on_defence_declared(player_id: String, defence: Dictionary) -> void:
 		return
 	if String(defence.get("kind", "dodge")) != "dodge":
 		return
-	if not _fight.declare_dodge(player_id, String(defence.get("degree", ""))):
+	var target_id := String(defence.get("combatant_id", "")).strip_edges()
+	if target_id.is_empty():
+		target_id = player_id
+	elif not _fight.is_controlled_by(target_id, player_id):
+		return
+	if not _fight.declare_dodge(target_id, String(defence.get("degree", ""))):
 		return
 	_session.append_event(CampaignSession.EVENT_NOTE, player_id, {
-		"text": "%s is dodging (%s)" % [_player_name(player_id), String(defence.get("degree", "no better"))],
+		"text": "%s is dodging (%s)" % [_player_name(target_id), String(defence.get("degree", "no better"))],
 	})
 	_store.save(_session)
 	_publish_round()
@@ -1465,8 +1888,13 @@ func _record_action_check(player_id: String, result: Dictionary) -> void:
 		return
 	if result.has("round_id") and String(result["round_id"]) != _fight.round_id:
 		return
+	var target_id := String(result.get("combatant_id", "")).strip_edges()
+	if target_id.is_empty():
+		target_id = player_id
+	elif not _fight.is_controlled_by(target_id, player_id):
+		return
 	_fight.record_check(
-		player_id,
+		target_id,
 		String(result.get("degree", "Failure")),
 		AlternityNum.as_int(result.get("check_score", 0)),
 		AlternityNum.as_int(result.get("roll", 0)),
@@ -1594,6 +2022,7 @@ func refresh() -> void:
 	_summary_cache.clear()
 	_title.text = _session.display_name
 	_render_status()
+	_render_durability_alerts()
 	_render_checks()
 	_render_shortcuts()
 	_render_combat()
@@ -1621,12 +2050,208 @@ func _render_status() -> void:
 	var base_text := "nobody connected yet" if connected.is_empty() else "%d %s connected" % [
 		connected.size(), "player" if connected.size() == 1 else "players"
 	]
+	var alerts: Array = []
+	if not _pending_durability.is_empty():
+		alerts.append("%d APPROVAL %s" % [
+			_pending_durability.size(),
+			"ALERT" if _pending_durability.size() == 1 else "ALERTS",
+		])
 	if not _pending_checks.is_empty():
-		_status.text = "Table open  -  %s  -  %d WAITING FOR RULING" % [base_text, _pending_checks.size()]
+		alerts.append("%d WAITING FOR RULING" % _pending_checks.size())
+	if not alerts.is_empty():
+		_status.text = "Table open  -  %s  -  %s" % [base_text, "  -  ".join(alerts)]
 		_status.add_theme_color_override("font_color", _palette.warning)
 	else:
 		_status.text = "Table open  -  %s" % base_text
 		_status.add_theme_color_override("font_color", _palette.accent)
+
+
+func _render_durability_alerts() -> void:
+	if _durability_alerts_list == null:
+		return
+	for child in _durability_alerts_list.get_children():
+		child.hide()
+		child.queue_free()
+	if _durability_alerts_section != null:
+		_durability_alerts_section.visible = not _pending_durability.is_empty()
+	for req in _pending_durability:
+		if typeof(req) == TYPE_DICTIONARY:
+			_build_pending_durability_card(req)
+
+
+func _build_pending_durability_card(request: Dictionary) -> void:
+	var panel := PanelContainer.new()
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.add_theme_stylebox_override("panel", Widgets.flat_style(_palette.surface_soft, _palette.warning, 6))
+	_durability_alerts_list.add_child(panel)
+
+	var margin := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, Widgets.GAP_ROW)
+	panel.add_child(margin)
+
+	var box := VBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	box.add_theme_constant_override("separation", Widgets.GAP_TIGHT)
+	margin.add_child(box)
+
+	var player_id := String(request.get("player_id", ""))
+	var who := _session.character_name_for(player_id)
+	var is_fx := String(request.get("category", "durability")) == "fx_energy"
+	var heading := Widgets.text(
+		box,
+		("%s wants to change FX Energy" if is_fx else "%s wants to change durability") % who,
+		_palette,
+		Widgets.FONT_BODY,
+		_palette.warning
+	)
+	heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	heading.custom_minimum_size = Vector2(1, 0)
+
+	var detail := Widgets.text(
+		box,
+		String(request.get("summary", "FX energy update" if is_fx else "Durability update")),
+		_palette,
+		Widgets.FONT_DETAIL
+	)
+	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	detail.custom_minimum_size = Vector2(1, 0)
+
+	var actions := GridContainer.new()
+	actions.columns = 2
+	actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	actions.add_theme_constant_override("h_separation", Widgets.GAP_ROW)
+	actions.add_theme_constant_override("v_separation", Widgets.GAP_ROW)
+	box.add_child(actions)
+
+	var accept_btn := _small_button("Accept", _on_accept_durability_pressed.bind(request))
+	accept_btn.name = "AcceptDurabilityButton"
+	Widgets.apply_button_style(accept_btn, _palette.surface, _palette.accent, 6)
+	actions.add_child(accept_btn)
+
+	var reject_btn := _small_button("Reject", _on_reject_durability_pressed.bind(request))
+	reject_btn.name = "RejectDurabilityButton"
+	reject_btn.add_theme_color_override("font_color", _palette.warning)
+	actions.add_child(reject_btn)
+
+
+func _on_durability_change_requested(player_id: String, data: Dictionary) -> void:
+	if _session == null:
+		return
+	if bool(data.get("cancelled", false)):
+		_session.resolve_durability_request(
+			String(data.get("request_id", "")),
+			player_id,
+			String(data.get("category", ""))
+		)
+	else:
+		var req := data.duplicate(true)
+		req["player_id"] = player_id
+		_session.queue_durability_request(req)
+	_pending_durability = _session.durability_requests()
+	_store.save(_session)
+	_render_durability_alerts()
+	_render_status()
+
+
+func _on_accept_durability_pressed(request: Dictionary) -> void:
+	if _session == null:
+		return
+	var player_id := String(request.get("player_id", ""))
+	var req_id := String(request.get("request_id", ""))
+	var category := String(request.get("category", "durability"))
+	_session.resolve_durability_request(req_id, player_id, category)
+	_pending_durability = _session.durability_requests()
+	if category == "fx_energy":
+		var after_used := AlternityNum.as_int(request.get("after_energy_used", 0))
+		var before_used := AlternityNum.as_int(request.get("before_energy_used", -1), -1)
+		_apply_fx_energy_change(player_id, after_used, "player_approved", before_used)
+		return
+	var after_dmg: Dictionary = request.get("after_damage", {}) if typeof(request.get("after_damage")) == TYPE_DICTIONARY else {}
+	var after_temp: Dictionary = request.get("after_temp", {}) if typeof(request.get("after_temp")) == TYPE_DICTIONARY else {}
+	var before_dmg: Dictionary = request.get("before_damage", {}) if typeof(request.get("before_damage")) == TYPE_DICTIONARY else {}
+	var before_temp: Dictionary = request.get("before_temp", {}) if typeof(request.get("before_temp")) == TYPE_DICTIONARY else {}
+	_apply_damage_change(player_id, after_dmg, after_temp, "player_approved", before_dmg, before_temp)
+
+
+func _on_reject_durability_pressed(request: Dictionary) -> void:
+	if _session == null:
+		return
+	var player_id := String(request.get("player_id", ""))
+	var req_id := String(request.get("request_id", ""))
+	var category := String(request.get("category", "durability"))
+	var summary := String(request.get("summary", ""))
+	_session.resolve_durability_request(req_id, player_id, category)
+	_pending_durability = _session.durability_requests()
+	_store.save(_session)
+	if _host != null:
+		_host.send_durability_ruling({
+			"category": category,
+			"request_id": req_id,
+			"approved": false,
+			"summary": summary,
+		}, player_id)
+	_render_durability_alerts()
+	_render_status()
+
+
+func _apply_damage_change(
+	player_id: String,
+	after_damage: Dictionary,
+	after_temp: Dictionary,
+	source: String,
+	before_damage: Dictionary = {},
+	before_temp: Dictionary = {}
+) -> void:
+	if _session == null or player_id.is_empty():
+		return
+	_session.resolve_durability_request("", player_id, "durability")
+	_pending_durability = _session.durability_requests()
+	_session.record_damage_change(
+		player_id,
+		after_damage,
+		after_temp,
+		source,
+		before_damage,
+		before_temp,
+		_rules
+	)
+	_summary_cache.clear()
+	if _fight != null and _fight.has_combatant(player_id):
+		var raw_char: Dictionary = CharacterSnapshot.character_of(_combat_snapshot(player_id))
+		if _rules != null and not raw_char.is_empty() and (_rules.combat.is_dead(raw_char) or _rules.combat.is_dying(raw_char) or _rules.combat.is_knocked_out(raw_char)):
+			_fight.knock_out(player_id, _rules.combat.condition_of(raw_char))
+			_publish_round()
+	_store.save(_session)
+	_broadcast_recent()
+	if _host != null:
+		_host.send_roster()
+	refresh()
+
+
+func _apply_fx_energy_change(
+	player_id: String,
+	after_used: int,
+	source: String,
+	before_used: int = -1
+) -> void:
+	if _session == null or player_id.is_empty():
+		return
+	_session.resolve_durability_request("", player_id, "fx_energy")
+	_pending_durability = _session.durability_requests()
+	_session.record_fx_energy_change(
+		player_id,
+		after_used,
+		source,
+		before_used,
+		_rules
+	)
+	_summary_cache.clear()
+	_store.save(_session)
+	_broadcast_recent()
+	if _host != null:
+		_host.send_roster()
+	refresh()
 
 
 func _render_checks() -> void:
@@ -1638,14 +2263,19 @@ func _render_checks() -> void:
 
 	_checks_note.visible = _pending_checks.is_empty()
 	for check in _pending_checks:
-		_build_pending_check(check)
+		_build_pending_check_card(_checks_list, check)
+	encounter_changed.emit()
 
 
 func _build_pending_check(check: SkillCheck) -> void:
+	_build_pending_check_card(_checks_list, check)
+
+
+func _build_pending_check_card(parent: Container, check: SkillCheck) -> void:
 	var panel := PanelContainer.new()
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel.add_theme_stylebox_override("panel", Widgets.flat_style(_palette.surface_soft, _palette.warning, 6))
-	_checks_list.add_child(panel)
+	parent.add_child(panel)
 
 	var margin := MarginContainer.new()
 	for side in ["left", "right", "top", "bottom"]:
@@ -1664,7 +2294,7 @@ func _build_pending_check(check: SkillCheck) -> void:
 
 	# The score, which is what a GM rules against. Read-only: the GM sets the
 	# difficulty, never the character.
-	Widgets.muted_text(
+	var score_lbl := Widgets.muted_text(
 		box,
 		"Score %d / %d / %d   -   their own modifiers %+d" % [
 			check.ordinary, check.good, check.amazing, check.player_step
@@ -1672,6 +2302,13 @@ func _build_pending_check(check: SkillCheck) -> void:
 		_palette,
 		Widgets.FONT_CAPTION
 	)
+	score_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	score_lbl.custom_minimum_size = Vector2(1, 0)
+
+	if not check.reason.is_empty():
+		var reason_lbl := Widgets.muted_text(box, check.reason, _palette, Widgets.FONT_CAPTION)
+		reason_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		reason_lbl.custom_minimum_size = Vector2(1, 0)
 
 	var actions := GridContainer.new()
 	actions.columns = 3 if _is_wide() else 2
@@ -1682,10 +2319,13 @@ func _build_pending_check(check: SkillCheck) -> void:
 
 	# The common answer is "just roll it", so it is one tap and not a dialog.
 	var straight := _small_button("Ordinary", _on_rule_pressed.bind(check, 0))
-	straight.add_theme_stylebox_override("normal", Widgets.flat_style(_palette.surface, _palette.accent, 6))
+	Widgets.apply_button_style(straight, _palette.surface, _palette.accent, 6)
 	actions.add_child(straight)
-	actions.add_child(_small_button("Set steps...", _on_rule_with_steps_pressed.bind(check)))
+	var set_steps := _small_button("Set steps...", _on_rule_with_steps_pressed.bind(check))
+	Widgets.apply_button_style(set_steps, _palette.surface, _palette.border, 6)
+	actions.add_child(set_steps)
 	var refuse := _small_button("Refuse", _on_refuse_check_pressed.bind(check))
+	Widgets.apply_button_style(refuse, _palette.surface, _palette.border, 6)
 	refuse.add_theme_color_override("font_color", _palette.warning)
 	actions.add_child(refuse)
 
@@ -1927,6 +2567,12 @@ func _build_key_numbers(parent: Container, snapshot: Dictionary) -> void:
 		var warn := (marked > 0) if always_warn_nonzero else (maximum > 0 and marked * 2 >= maximum)
 		Widgets.mini_bar(tracks, label_text, marked, maximum, _palette, warn, suffix)
 
+	var fx_info := CharacterSnapshot.fx_energy_summary_of(raw_char, _rules)
+	var fx_spendable := AlternityNum.as_int(fx_info.get("spendable", 0))
+	if fx_spendable > 0:
+		var fx_used := AlternityNum.as_int(fx_info.get("used", 0))
+		Widgets.mini_bar(parent, "FX Energy", fx_used, fx_spendable, _palette, fx_used >= fx_spendable)
+
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2042,6 +2688,7 @@ func _render_feed() -> void:
 			)
 			details.pressed.connect(_open_roll_detail.bind(event))
 			line_host.add_child(details)
+	encounter_changed.emit()
 
 
 ## One line of log, readable without knowing the payload shape.
@@ -2059,6 +2706,10 @@ func _time_of(unix: int) -> String:
 
 
 func _player_name(player_id: String) -> String:
+	if _fight != null and _fight.has_combatant(player_id):
+		var c := _fight.combatant(player_id)
+		if String(c.get("kind", "")) == ActionRound.KIND_COMPANION:
+			return String(c.get("name", player_id))
 	return _session.character_name_for(player_id)
 
 
@@ -2108,8 +2759,8 @@ func _drop_pending(check: SkillCheck) -> void:
 			return
 
 
-func _on_rule_pressed(check: SkillCheck, step: int, reason: String = "") -> void:
-	check.rule(step, reason)
+func _on_rule_pressed(check: SkillCheck, step: int, reason: String = "", context_updates: Dictionary = {}) -> void:
+	check.rule(step, reason, context_updates)
 	_drop_pending(check)
 	_session.resolve_check_request(check.check_id)
 	_session.queue_called_check(check.to_dict(), check.player_id)
@@ -2127,16 +2778,28 @@ func _on_rule_pressed(check: SkillCheck, step: int, reason: String = "") -> void
 func _on_rule_with_steps_pressed(check: SkillCheck) -> void:
 	if _router == null:
 		return
-	var chosen = await _router.push(CHECK_STEP_ROUTE, {
+	var props := {
 		"palette": _palette,
 		"rules": _rules,
 		"check": check.to_dict(),
 		"title": "How hard is it?",
 		"confirm_text": "Send",
-	})
+	}
+	if check.skill_id == AlternityRulesTrack.SKILL_TRACK and _session != null and _rules != null:
+		var snap := _session.committed_character(check.player_id)
+		var hero_char := CharacterSnapshot.character_of(snap)
+		if not hero_char.is_empty():
+			props["hero_terrains"] = _rules.track.terrains_of(hero_char)
+	var chosen = await _router.push(CHECK_STEP_ROUTE, props)
 	if not is_instance_valid(self) or typeof(chosen) != TYPE_DICTIONARY:
 		return
-	_on_rule_pressed(check, AlternityNum.as_int(chosen.get("step", 0)), String(chosen.get("reason", "")))
+	var updates = chosen.get("context_updates", {})
+	_on_rule_pressed(
+		check,
+		AlternityNum.as_int(chosen.get("step", 0)),
+		String(chosen.get("reason", "")),
+		updates if typeof(updates) == TYPE_DICTIONARY else {}
+	)
 
 
 func _on_refuse_check_pressed(check: SkillCheck) -> void:
@@ -2161,12 +2824,22 @@ func _on_shortcut_pressed(skill: Dictionary) -> void:
 ## skill up to know what their hero brings to it. A string cannot be looked up,
 ## and every modifier the character carried was silently dropped when this was a
 ## text box.
+func _campaign_filter_character() -> Dictionary:
+	return {
+		"optional_rules": _session.get_campaign_optional_rules(),
+		"supplements": _session.get_campaign_supplements(),
+	}
+
+
 func _on_call_check_pressed() -> void:
 	if _router == null:
 		return
 	var skill = await _router.push(SKILL_PICK_ROUTE, {
 		"palette": _palette,
 		"rules": _rules,
+		"filter_character": _campaign_filter_character(),
+		"include_fx": true,
+		"fx_catalog": true,
 		"title": "What should they roll?",
 		"shortcuts": _session.most_checked(SHORTCUT_COUNT),
 	})
@@ -2178,9 +2851,14 @@ func _on_call_check_pressed() -> void:
 func _on_call_check_for_player_pressed(player_id: String) -> void:
 	if _router == null:
 		return
+	var hero_char: Dictionary = CharacterSnapshot.character_of(_combat_snapshot(player_id))
 	var skill = await _router.push(SKILL_PICK_ROUTE, {
 		"palette": _palette,
 		"rules": _rules,
+		"character": hero_char,
+		"filter_character": _campaign_filter_character(),
+		"include_fx": true,
+		"fx_catalog": true,
 		"title": "What should %s roll?" % _player_name(player_id),
 		"shortcuts": _session.most_checked(SHORTCUT_COUNT),
 	})
@@ -2207,9 +2885,10 @@ func _call_check_for(skill: Dictionary, default_recipient: String = "") -> void:
 			var id := String(seat.get("player_id", ""))
 			recipients.append({"id": id, "name": _session.character_name_for(id)})
 	# Avoid Object.call's inherited name so the check stays strongly inferred.
-	var check_call := SkillCheck.call_for(_rules.skill_label(skill), 0, "", skill_id)
+	var fx_name := String(skill.get("name", "")) if _rules.is_fx_skill(skill) else ""
+	var check_call := SkillCheck.call_for(_rules.skill_label(skill), 0, "", skill_id, fx_name)
 
-	var chosen = await _router.push(CHECK_STEP_ROUTE, {
+	var call_props := {
 		"palette": _palette,
 		"rules": _rules,
 		"check": check_call.to_dict(),
@@ -2217,12 +2896,22 @@ func _call_check_for(skill: Dictionary, default_recipient: String = "") -> void:
 		"confirm_text": "Request check",
 		"recipients": recipients,
 		"default_recipient": default_recipient,
-	})
+	}
+	if skill_id == AlternityRulesTrack.SKILL_TRACK and not default_recipient.is_empty() and _session != null and _rules != null:
+		var snap := _session.committed_character(default_recipient)
+		var hero_char := CharacterSnapshot.character_of(snap)
+		if not hero_char.is_empty():
+			call_props["hero_terrains"] = _rules.track.terrains_of(hero_char)
+	var chosen = await _router.push(CHECK_STEP_ROUTE, call_props)
 	if not is_instance_valid(self) or typeof(chosen) != TYPE_DICTIONARY:
 		return
 
 	check_call.gm_step = clampi(AlternityNum.as_int(chosen.get("step", 0)), SkillCheck.MIN_STEP, SkillCheck.MAX_STEP)
 	check_call.reason = String(chosen.get("reason", ""))
+	var call_updates = chosen.get("context_updates", {})
+	if typeof(call_updates) == TYPE_DICTIONARY:
+		for k in call_updates:
+			check_call.check_context[k] = call_updates[k]
 	var recipient := String(chosen.get("target_player_id", ""))
 	if _host != null:
 		# Empty recipient means the whole table.
@@ -2254,12 +2943,30 @@ func _on_open_sheet_pressed(player_id: String) -> void:
 	if _router == null:
 		return
 	var seat := _session.seat_for(player_id)
-	await _router.push(CHARACTER_VIEW_ROUTE, {
+	var result = await _router.push(CHARACTER_VIEW_ROUTE, {
 		"palette": _palette,
 		"rules": _rules,
 		"snapshot": _combat_snapshot(player_id),
 		"player": String(seat.get("player_name", "")),
 	})
+	if not is_instance_valid(self) or typeof(result) != TYPE_DICTIONARY:
+		return
+	if bool(result.get("damage_changed", false)):
+		_apply_damage_change(
+			player_id,
+			result.get("damage", {}) if typeof(result.get("damage")) == TYPE_DICTIONARY else {},
+			result.get("temporary_durability", {}) if typeof(result.get("temporary_durability")) == TYPE_DICTIONARY else {},
+			"gm",
+			result.get("before_damage", {}) if typeof(result.get("before_damage")) == TYPE_DICTIONARY else {},
+			result.get("before_temp", {}) if typeof(result.get("before_temp")) == TYPE_DICTIONARY else {}
+		)
+	if bool(result.get("fx_energy_changed", false)):
+		_apply_fx_energy_change(
+			player_id,
+			AlternityNum.as_int(result.get("fx_energy_used", 0)),
+			"gm",
+			AlternityNum.as_int(result.get("before_fx_energy_used", -1), -1)
+		)
 
 
 func _on_award_pressed(player_id: String) -> void:
@@ -2606,8 +3313,25 @@ func _combat_snapshot(id: String) -> Dictionary:
 
 func _build_npcs(parent: Container) -> void:
 	var section := Widgets.section(parent, "GM characters / NPCs", _palette)
-	section.add_child(_small_button("Add NPC", _add_npc))
+	var actions := GridContainer.new()
+	actions.columns = 2 if _is_wide() else 1
+	actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	actions.add_theme_constant_override("h_separation", Widgets.GAP_ROW)
+	actions.add_theme_constant_override("v_separation", Widgets.GAP_ROW)
+	section.add_child(actions)
+
+	var add_btn := _small_button("Add NPC", _add_npc)
+	add_btn.name = "AddNpcButton"
+	actions.add_child(add_btn)
+
+	var load_btn := _small_button("Load from characters", _load_npc_from_characters)
+	load_btn.name = "LoadNpcFromCharactersButton"
+	load_btn.tooltip_text = "Copy one or more characters from your local character list into this campaign as NPCs"
+	actions.add_child(load_btn)
+
 	_npc_list = VBoxContainer.new()
+	_npc_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_npc_list.add_theme_constant_override("separation", Widgets.GAP_ROW)
 	section.add_child(_npc_list)
 
 
@@ -2618,25 +3342,140 @@ func _render_npcs() -> void:
 		child.hide()
 		child.queue_free()
 	for id in _session.npcs:
+		var npc_id := String(id)
+		var card := PanelContainer.new()
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		card.add_theme_stylebox_override("panel", Widgets.flat_style(_palette.surface_soft, _palette.border, 8, true))
+		_npc_list.add_child(card)
+
+		var margin := MarginContainer.new()
+		for side in ["left", "right", "top", "bottom"]:
+			margin.add_theme_constant_override("margin_" + side, 8)
+		card.add_child(margin)
+
 		var row := VBoxContainer.new()
 		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_npc_list.add_child(row)
-		var npc_name := String(_session.npcs[id].get("hero_name", "NPC"))
+		row.add_theme_constant_override("separation", Widgets.GAP_TIGHT)
+		margin.add_child(row)
+
+		var npc_name := String(_session.npcs[npc_id].get("hero_name", "NPC"))
 		var head := HBoxContainer.new()
 		head.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		head.add_theme_constant_override("separation", Widgets.GAP_ROW)
 		row.add_child(head)
-		PortraitView.add_to(head, String(_session.npcs[id].get("portrait", "")), npc_name, _palette, 48)
-		var open := _small_button(npc_name + " - sheet / checks", _open_npc.bind(id))
+		PortraitView.add_to(head, String(_session.npcs[npc_id].get("portrait", "")), npc_name, _palette, 48)
+		var open := _small_button(npc_name + " - sheet / checks", _open_npc.bind(npc_id))
 		open.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		open.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		head.add_child(open)
-		row.add_child(_small_button("Attack this NPC", _on_attack_pressed.bind(id)))
-		if _fight != null and _fight.combatant(id).is_empty():
-			row.add_child(_small_button("Join combat", _join_npc.bind(id)))
-		var remove := _small_button("Remove", _remove_npc.bind(id))
-		remove.disabled = _fight != null and not _fight.combatant(id).is_empty()
-		row.add_child(remove)
+
+		var btn_row := HFlowContainer.new()
+		btn_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn_row.add_theme_constant_override("h_separation", Widgets.GAP_TIGHT)
+		btn_row.add_theme_constant_override("v_separation", Widgets.GAP_TIGHT)
+		row.add_child(btn_row)
+
+		var attack_with := _small_button("Attack with NPC", _on_attack_with_pressed.bind(npc_id))
+		attack_with.name = "NpcListAttackWith_" + npc_id
+		attack_with.custom_minimum_size = Vector2(120, 34)
+		attack_with.add_theme_stylebox_override("normal", Widgets.flat_style(_palette.surface, _palette.accent, 6))
+		attack_with.add_theme_color_override("font_color", _palette.accent)
+		btn_row.add_child(attack_with)
+
+		var attack_target := _small_button("Attack this NPC", _on_attack_pressed.bind(npc_id))
+		attack_target.custom_minimum_size = Vector2(120, 34)
+		btn_row.add_child(attack_target)
+
+		if _fight != null and _fight.combatant(npc_id).is_empty():
+			var join_btn := _small_button("Join combat", _join_npc.bind(npc_id))
+			join_btn.custom_minimum_size = Vector2(100, 34)
+			btn_row.add_child(join_btn)
+
+		var remove := _small_button("Remove", _remove_npc.bind(npc_id))
+		remove.custom_minimum_size = Vector2(80, 34)
+		remove.disabled = _fight != null and not _fight.combatant(npc_id).is_empty()
+		btn_row.add_child(remove)
+
+		# Known to players toggle + editable player-facing info
+		var is_known := _session.is_npc_known(npc_id)
+		var known_row := HBoxContainer.new()
+		known_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		known_row.add_theme_constant_override("separation", Widgets.GAP_ROW)
+		row.add_child(known_row)
+
+		var known_toggle := Widgets.toggle_row(known_row, "Known to players", is_known, _palette, false, true)
+		known_toggle.name = "KnownNpcToggle_" + npc_id
+		known_toggle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		known_toggle.toggled.connect(func(pressed: bool): _on_toggle_npc_known(npc_id, pressed, known_toggle))
+
+		if is_known:
+			var edit_note := _small_button("Edit info", _edit_npc_public_notes.bind(npc_id))
+			edit_note.name = "EditKnownNpcButton_" + npc_id
+			edit_note.clip_text = false
+			edit_note.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+			edit_note.custom_minimum_size = Vector2(0, 34)
+			edit_note.size_flags_horizontal = Control.SIZE_SHRINK_END
+			Widgets.apply_button_style(edit_note, _palette.surface, _palette.border, 6)
+			known_row.add_child(edit_note)
+
+			var notes := _session.npc_public_notes(npc_id)
+			var note_preview := Widgets.muted_text(
+				row,
+				"Player info: %s" % (notes if not notes.is_empty() else "(No notes yet — tap Edit player info to add)"),
+				_palette,
+				Widgets.FONT_CAPTION
+			)
+			note_preview.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			note_preview.custom_minimum_size = Vector2(1, 0)
+
+
+func _on_toggle_npc_known(npc_id: String, known: bool, toggle: CheckBox = null) -> void:
+	if _session == null or not _session.npcs.has(npc_id):
+		return
+	if known:
+		if _router != null:
+			var npc_char: Dictionary = _session.npcs[npc_id]
+			var note = await _router.push(KNOWN_NPC_NOTE_ROUTE, {
+				"palette": _palette,
+				"npc_name": String(npc_char.get("hero_name", "NPC")),
+				"portrait": String(npc_char.get("portrait", "")),
+				"text": _session.npc_public_notes(npc_id),
+				"confirm_text": "Share with players",
+			})
+			if not is_instance_valid(self):
+				return
+			if note == null:
+				if toggle != null and is_instance_valid(toggle):
+					toggle.set_pressed_no_signal(false)
+				return
+			_session.set_npc_public_notes(npc_id, String(note))
+		_session.set_npc_known(npc_id, true)
+	else:
+		_session.set_npc_known(npc_id, false)
+	_store.save(_session)
+	if _host != null and _host.is_hosting():
+		_host.send_roster()
+	refresh()
+
+
+func _edit_npc_public_notes(npc_id: String) -> void:
+	if _router == null or _session == null or not _session.npcs.has(npc_id):
+		return
+	var npc_char: Dictionary = _session.npcs[npc_id]
+	var note = await _router.push(KNOWN_NPC_NOTE_ROUTE, {
+		"palette": _palette,
+		"npc_name": String(npc_char.get("hero_name", "NPC")),
+		"portrait": String(npc_char.get("portrait", "")),
+		"text": _session.npc_public_notes(npc_id),
+		"confirm_text": "Save info",
+	})
+	if not is_instance_valid(self) or note == null:
+		return
+	_session.set_npc_public_notes(npc_id, String(note))
+	_store.save(_session)
+	if _host != null and _host.is_hosting():
+		_host.send_roster()
+	refresh()
 
 
 func _add_npc() -> void:
@@ -2652,12 +3491,81 @@ func _add_npc() -> void:
 	await _open_npc(id)
 
 
+func _load_npc_from_characters() -> void:
+	if _router == null or _characters == null or _session == null:
+		return
+	var saved: Array = _characters.list()
+	if saved.is_empty():
+		await _router.push(preload("res://scenes/ui/routes/confirm_route.tscn"), {
+			"palette": _palette,
+			"title": "No saved characters",
+			"message": "There are no characters in your local character list yet. Create one from Heroes first, or use Add NPC to build a blank NPC here.",
+			"confirm_text": "OK",
+			"cancel_text": "Close",
+		})
+		return
+
+	var entries: Array = []
+	for record in saved:
+		var file_name := String(record.get("file_name", ""))
+		if file_name.is_empty():
+			continue
+		var hero_name := String(record.get("hero_name", "Unnamed"))
+		var level := AlternityNum.as_int(record.get("level", 1), 1)
+		var details: Array = []
+		if _rules != null:
+			var sp_name := String(_rules.get_species_by_id(AlternityNum.as_int(record.get("species_id", 0))).get("name", ""))
+			var prof_name := String(_rules.get_profession_by_id(AlternityNum.as_int(record.get("profession_id", 0))).get("name", ""))
+			if not sp_name.is_empty():
+				details.append(sp_name)
+			if not prof_name.is_empty():
+				details.append(prof_name)
+		entries.append({
+			"id": file_name,
+			"name": hero_name,
+			"summary": " · ".join(details),
+			"meta": "Lv %d" % level,
+		})
+
+	var chosen = await _router.push(CATALOG_ROUTE, {
+		"palette": _palette,
+		"title": "Load NPC from characters",
+		"entries": entries,
+		"budget_fn": func(selected_ids: Array) -> String:
+			return "Copy local characters into this campaign as NPCs  -  %d selected" % selected_ids.size(),
+	})
+	if not is_instance_valid(self) or typeof(chosen) != TYPE_ARRAY or chosen.is_empty():
+		return
+
+	var table_rules := _session.get_campaign_optional_rules()
+	var table_supps := _session.get_campaign_supplements()
+	var added_count := 0
+	for item in chosen:
+		var file_name := String(item)
+		var loaded: CharacterDoc = _characters.load_doc(file_name)
+		if loaded == null:
+			continue
+		loaded.apply([CharacterDoc.OPTIONAL_RULES, CharacterDoc.SUPPLEMENTS], func(c):
+			c["optional_rules"].merge(table_rules, true)
+			for supp_id in table_supps:
+				_rules.set_supplement(c, String(supp_id), bool(table_supps[supp_id]))
+			c.erase("combat_character_key"))
+		_session.add_npc(loaded.to_dict())
+		added_count += 1
+
+	if added_count > 0:
+		_store.save(_session)
+		refresh()
+
+
 func _open_npc(id: String) -> void:
 	await _router.push(preload("res://scenes/ui/routes/npc_sheet_route.tscn"), {
 		"session": _session, "store": _store, "npc_id": id, "host": _host,
 		"rules": _rules, "router": _router, "palette": _palette, "transport": transport(),
 	})
 	if is_instance_valid(self):
+		if _session != null and _session.is_npc_known(id) and _host != null and _host.is_hosting():
+			_host.send_roster()
 		refresh()
 
 
@@ -2682,6 +3590,8 @@ func _remove_npc(id: String) -> void:
 		return
 	_session.remove_npc(id)
 	_store.save(_session)
+	if _host != null and _host.is_hosting():
+		_host.send_roster()
 	refresh()
 
 

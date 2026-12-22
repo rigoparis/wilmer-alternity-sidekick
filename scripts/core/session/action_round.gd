@@ -45,6 +45,8 @@ const KIND_PLAYER := "player"
 ## Run by the GM. Not built yet -- the seam is here so the round does not have to
 ## change when it is.
 const KIND_NPC := "npc"
+## A player-owned pet, servant, minion, or familiar controlled by its owner's device.
+const KIND_COMPANION := "companion"
 
 ## Waiting on action checks before the first phase can start.
 const STATE_ROLLING := "rolling"
@@ -60,6 +62,9 @@ const STATUS_POSTPONED := "postponed"
 var round_id: String = ""
 var number: int = 1
 var state: String = STATE_ROLLING
+## True when this copy was projected for a single player (no NPCs, no other
+## combatants, no initiative order). Only the GM holds the full round.
+var player_scoped: bool = false
 
 ## Index into PHASES. Only meaningful once state is STATE_ACTIVE.
 var phase_index: int = 0
@@ -101,10 +106,17 @@ func _init(round_number: int = 1) -> void:
 ## `actions` is how many actions they get per round, which the rules engine
 ## already works out from CON + WIL. It is passed in rather than derived so this
 ## model never needs the rules engine or a character.
-func add_combatant(id: String, display_name: String, actions: int = 1, kind: String = KIND_PLAYER) -> bool:
+func add_combatant(
+	id: String,
+	display_name: String,
+	actions: int = 1,
+	kind: String = KIND_PLAYER,
+	owner_player_id: String = "",
+	companion_id: String = ""
+) -> bool:
 	if id.is_empty() or has_combatant(id):
 		return false
-	combatants.append({
+	var entry := {
 		"id": id,
 		"kind": kind,
 		"name": display_name,
@@ -133,8 +145,37 @@ func add_combatant(id: String, display_name: String, actions: int = 1, kind: Str
 		"out": false,
 		"pending_out": false,
 		"out_reason": "",
-	})
+	}
+	if not owner_player_id.is_empty():
+		entry["owner_player_id"] = owner_player_id
+	if not companion_id.is_empty():
+		entry["companion_id"] = companion_id
+	combatants.append(entry)
 	return true
+
+
+## Whether `player_id` controls `combatant_id` (either themselves or one of their companions).
+func is_controlled_by(combatant_id: String, player_id: String) -> bool:
+	if combatant_id.is_empty() or player_id.is_empty():
+		return false
+	if combatant_id == player_id:
+		return has_combatant(combatant_id)
+	var entry := combatant(combatant_id)
+	if entry.is_empty():
+		return false
+	return String(entry.get("kind", "")) == KIND_COMPANION and String(entry.get("owner_player_id", "")) == player_id
+
+
+## All combatants controlled by `player_id` (the hero plus any owned companions in the round).
+func combatants_controlled_by(player_id: String) -> Array:
+	var out: Array = []
+	if player_id.is_empty():
+		return out
+	for entry in combatants:
+		var cid := String(entry.get("id", ""))
+		if cid == player_id or (String(entry.get("kind", "")) == KIND_COMPANION and String(entry.get("owner_player_id", "")) == player_id):
+			out.append(entry)
+	return out
 
 
 func has_combatant(id: String) -> bool:
@@ -473,6 +514,20 @@ func phase_name() -> String:
 	return String(PHASE_NAMES.get(phase(), ""))
 
 
+## Next upcoming phase name in this round where `id` can act (strictly after the
+## current phase while active), or "" if they have no remaining opportunities.
+func next_phase_for(id: String) -> String:
+	if state == STATE_FINISHED or is_out(id) or actions_remaining(id) <= 0:
+		return ""
+	var start_idx := phase_index + 1 if state == STATE_ACTIVE else 0
+	for idx in range(start_idx, PHASES.size()):
+		var p_id: String = PHASES[idx]
+		for entry in acting_in(p_id):
+			if String(entry.get("id", "")) == id:
+				return String(PHASE_NAMES.get(p_id, p_id))
+	return ""
+
+
 ## Everyone who may act in the current phase, in the order they act.
 func acting_now() -> Array:
 	return acting_in(phase())
@@ -481,6 +536,12 @@ func acting_now() -> Array:
 ## The combatant currently up to act in the active phase, or {} if none.
 func current_actor() -> Dictionary:
 	if state != STATE_ACTIVE:
+		return {}
+	if player_scoped:
+		for entry in combatants:
+			var id := String(entry.get("id", ""))
+			if bool(entry.get("is_current_actor", false)) and status_in_phase(id, phase()) == STATUS_WAITING:
+				return entry
 		return {}
 	for entry in acting_now():
 		var id := String(entry.get("id", ""))
@@ -708,7 +769,9 @@ func next_round() -> ActionRound:
 			String(entry.get("id", "")),
 			String(entry.get("name", "")),
 			AlternityNum.as_int(entry.get("base_actions", entry.get("actions", 1)), 1),
-			String(entry.get("kind", KIND_PLAYER))
+			String(entry.get("kind", KIND_PLAYER)),
+			String(entry.get("owner_player_id", "")),
+			String(entry.get("companion_id", ""))
 		)
 		if bool(entry.get("out", false)) or bool(entry.get("pending_out", false)):
 			following.knock_out(String(entry.get("id", "")), String(entry.get("out_reason", "")))
@@ -730,34 +793,51 @@ func to_dict() -> Dictionary:
 	}
 
 
-## Send ordering, not private NPC action-check scores. Full data stays on host.
-func to_public_dict() -> Dictionary:
-	var data := to_dict()
-	var ordered: Array = combatants.duplicate(true)
-	ordered.sort_custom(_before)
-	var initiative_rank: Dictionary = {}
-	for index in ordered.size():
-		initiative_rank[String(ordered[index]["id"])] = index
-	var phase_ranks: Dictionary = {}
-	for phase_id in PHASES:
-		var rank_by_id: Dictionary = {}
-		var phase_entries := acting_in(phase_id)
-		for index in phase_entries.size():
-			rank_by_id[String(phase_entries[index]["id"])] = index
-		phase_ranks[phase_id] = rank_by_id
-	for entry in data["combatants"]:
-		var cid := String(entry["id"])
-		var p_order: Dictionary = {}
-		for phase_id in PHASES:
-			var rank_by_id: Dictionary = phase_ranks[phase_id]
-			if rank_by_id.has(cid):
-				p_order[phase_id] = rank_by_id[cid]
-		entry["phase_order"] = p_order
-		if initiative_rank.has(cid):
-			entry["initiative_order"] = initiative_rank[cid]
-		if entry.get("kind") == KIND_NPC:
-			entry.erase("check_score")
-	return data
+## Project the round for one specific player.
+##
+## Players never see initiative order, other combatants' phases, or any NPCs.
+## They receive only the round/phase state plus their own controlled combatants
+## (hero and owned companions) with a boolean `is_current_actor` flag.
+func to_player_dict(player_id: String) -> Dictionary:
+	var active_actor_id := String(current_actor().get("id", ""))
+	var own: Array = []
+	for entry in combatants:
+		var cid := String(entry.get("id", ""))
+		if not is_controlled_by(cid, player_id):
+			continue
+		var copy: Dictionary = entry.duplicate(true)
+		copy.erase("phase_order")
+		copy.erase("initiative_order")
+		copy.erase("tie_order")
+		copy["is_current_actor"] = (state == STATE_ACTIVE and active_actor_id == cid)
+		own.append(copy)
+	return {
+		"format_version": FORMAT_VERSION,
+		"round_id": round_id,
+		"number": number,
+		"state": state,
+		"phase_index": phase_index,
+		"player_scoped": true,
+		"combatants": own,
+		"processed_commands": {},
+	}
+
+
+## Safe public projection: never includes NPCs, other combatants, or initiative
+## ordering. Pass `player_id` to project for that player's device.
+func to_public_dict(player_id: String = "") -> Dictionary:
+	if not player_id.is_empty():
+		return to_player_dict(player_id)
+	return {
+		"format_version": FORMAT_VERSION,
+		"round_id": round_id,
+		"number": number,
+		"state": state,
+		"phase_index": phase_index,
+		"player_scoped": true,
+		"combatants": [],
+		"processed_commands": {},
+	}
 
 
 static func from_dict(data: Dictionary) -> ActionRound:
@@ -765,6 +845,7 @@ static func from_dict(data: Dictionary) -> ActionRound:
 	round_object.round_id = String(data.get("round_id", CampaignSession.new_id()))
 	round_object.state = String(data.get("state", STATE_ROLLING))
 	round_object.phase_index = AlternityNum.as_int(data.get("phase_index", 0))
+	round_object.player_scoped = bool(data.get("player_scoped", false))
 	var stored_cmds = data.get("processed_commands", {})
 	round_object.processed_commands = stored_cmds.duplicate(true) if typeof(stored_cmds) == TYPE_DICTIONARY else {}
 	var stored_version: int = AlternityNum.as_int(data.get("format_version", 1), 1)
@@ -805,6 +886,8 @@ static func from_dict(data: Dictionary) -> ActionRound:
 func describe() -> String:
 	match state:
 		STATE_ROLLING:
+			if player_scoped:
+				return "Round %d -- rolling initiative" % number
 			var waiting := awaiting_checks().size()
 			if waiting == 0:
 				return "Round %d -- ready to start" % number

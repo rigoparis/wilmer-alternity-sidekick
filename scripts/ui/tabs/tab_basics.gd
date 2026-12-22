@@ -112,7 +112,7 @@ func _choose_portrait() -> void:
 	dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	dialog.access = FileDialog.ACCESS_FILESYSTEM
 	dialog.use_native_dialog = true
-	dialog.filters = PackedStringArray(["*.png,*.jpg,*.jpeg,*.webp ; Portrait images"])
+	dialog.filters = PackedStringArray(CharacterPortrait.FILE_DIALOG_FILTERS)
 	add_child(dialog)
 	dialog.canceled.connect(dialog.queue_free)
 	dialog.file_selected.connect(func(path: String):
@@ -563,6 +563,7 @@ func _build_abilities(container: Container) -> void:
 	var is_at_table: bool = ctx != null and ctx.table != null and ctx.table.is_connected_to_table()
 
 	var header_row := HBoxContainer.new()
+	header_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header_row.add_theme_constant_override("separation", 6)
 	header_row.alignment = BoxContainer.ALIGNMENT_BEGIN
 	box.add_child(header_row)
@@ -594,7 +595,10 @@ func _build_abilities(container: Container) -> void:
 		)
 		header_row.add_child(target_spin)
 	else:
-		Widgets.muted_text(header_row, "(set by GM)", palette, Widgets.FONT_CAPTION)
+		var gm_note := Widgets.muted_text(header_row, "(set by GM)", palette, Widgets.FONT_CAPTION)
+		gm_note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		gm_note.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		gm_note.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 
 	for ability in ABILITIES:
 		_build_ability_row(box, ability)

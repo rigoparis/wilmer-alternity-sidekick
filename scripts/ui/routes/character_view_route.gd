@@ -24,6 +24,10 @@ var _doc: CharacterDoc
 var _heading: String = "Character"
 var _subtitle: String = ""
 var _tab: SheetTab
+var _initial_damage: Dictionary = {}
+var _initial_temp: Dictionary = {}
+var _initial_fx_used: int = 0
+var _close_button: Button
 
 
 ## props:
@@ -36,6 +40,11 @@ func configure(props: Dictionary) -> void:
 	_rules = props.get("rules")
 	var snapshot: Dictionary = props.get("snapshot", {})
 	_doc = CharacterSnapshot.doc_of(snapshot, _rules)
+	_initial_damage = _snapshot_damage(_doc)
+	_initial_temp = _snapshot_temp(_doc)
+	_initial_fx_used = _snapshot_fx_used(_doc)
+	if _doc != null:
+		_doc.changed.connect(_on_doc_changed)
 	_heading = CharacterSnapshot.hero_name_of(snapshot)
 	if _heading.is_empty():
 		_heading = "Character"
@@ -82,6 +91,16 @@ func _build() -> void:
 	subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	subtitle.custom_minimum_size = Vector2(1, 0)
 
+	if _doc != null:
+		var hint := Widgets.muted_text(
+			column,
+			"Tap damage or FX energy boxes to update them; changes apply to the table when you press Done.",
+			_palette,
+			Widgets.FONT_CAPTION
+		)
+		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		hint.custom_minimum_size = Vector2(1, 0)
+
 	if _doc == null or _rules == null:
 		Widgets.muted_text(
 			column,
@@ -113,13 +132,85 @@ func _build() -> void:
 
 
 func _build_close(parent: Container) -> void:
-	var close_button := Button.new()
-	close_button.name = "CloseButton"
-	close_button.text = "Done"
-	close_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	close_button.custom_minimum_size = Vector2(0, 42)
-	close_button.pressed.connect(func(): close(null))
-	parent.add_child(close_button)
+	_close_button = Button.new()
+	_close_button.name = "CloseButton"
+	_close_button.text = "Done"
+	_close_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_close_button.custom_minimum_size = Vector2(0, 42)
+	_close_button.pressed.connect(_on_done_pressed)
+	parent.add_child(_close_button)
+
+
+func _snapshot_damage(doc: CharacterDoc) -> Dictionary:
+	var out := {}
+	var raw_dmg: Dictionary = doc.raw().get("damage", {}) if (doc != null and typeof(doc.raw().get("damage")) == TYPE_DICTIONARY) else {}
+	for track in ["stun", "wound", "mortal", "fatigue"]:
+		out[track] = maxi(0, AlternityNum.as_int(raw_dmg.get(track, 0)))
+	return out
+
+
+func _snapshot_temp(doc: CharacterDoc) -> Dictionary:
+	if doc == null:
+		return {}
+	var raw_temp = doc.raw().get("temporary_durability", {})
+	return (raw_temp as Dictionary).duplicate(true) if typeof(raw_temp) == TYPE_DICTIONARY else {}
+
+
+func _snapshot_fx_used(doc: CharacterDoc) -> int:
+	if doc == null or _rules == null or _rules.fx == null:
+		return 0
+	if not _rules.fx.is_fx_active(doc.raw()):
+		return 0
+	return AlternityNum.as_int(_rules.fx.fx_energy(doc.raw().duplicate(true)).get("used", 0))
+
+
+func _has_damage_changes() -> bool:
+	if _doc == null:
+		return false
+	var current_damage := _snapshot_damage(_doc)
+	var current_temp := _snapshot_temp(_doc)
+	return not CampaignSession.describe_damage_diff(_initial_damage, current_damage, _initial_temp, current_temp).is_empty()
+
+
+func _has_fx_changes() -> bool:
+	if _doc == null or _rules == null or _rules.fx == null:
+		return false
+	if not _rules.fx.is_fx_active(_doc.raw()):
+		return false
+	return _snapshot_fx_used(_doc) != _initial_fx_used
+
+
+func _on_doc_changed(_sections: PackedStringArray) -> void:
+	if _close_button == null or not is_instance_valid(_close_button):
+		return
+	for state in ["normal", "hover", "pressed", "focus"]:
+		_close_button.remove_theme_stylebox_override(state)
+	if _has_damage_changes() or _has_fx_changes():
+		Widgets.apply_button_style(_close_button, _palette.surface_soft, _palette.accent, 6)
+
+
+func _on_done_pressed() -> void:
+	if _doc != null:
+		var dmg_changed := _has_damage_changes()
+		var fx_changed := _has_fx_changes()
+		if dmg_changed or fx_changed:
+			close({
+				"damage_changed": dmg_changed,
+				"damage": _snapshot_damage(_doc),
+				"temporary_durability": _snapshot_temp(_doc),
+				"before_damage": _initial_damage.duplicate(true),
+				"before_temp": _initial_temp.duplicate(true),
+				"fx_energy_changed": fx_changed,
+				"fx_energy_used": _snapshot_fx_used(_doc),
+				"before_fx_energy_used": _initial_fx_used,
+			})
+			return
+	close(null)
+
+
+func _exit_tree() -> void:
+	if _doc != null and _doc.changed.is_connected(_on_doc_changed):
+		_doc.changed.disconnect(_on_doc_changed)
 
 
 ## Whether there is room for two columns of summary info.

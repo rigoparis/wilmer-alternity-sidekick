@@ -137,6 +137,6 @@ class NpcChecks extends CheckRunner:
 		payload["character_name"] = doc.get_hero_name()
 		payload["character_id"] = npc_id
 		session.append_roll(npc_id, payload)
-		campaigns.save(session)
-		if transport != null:
-			transport.deliver_event(session.events.back())
+		if campaigns != null:
+			campaigns.save(session)
+		# NPC checks are strictly private to the GM and are never delivered to players.

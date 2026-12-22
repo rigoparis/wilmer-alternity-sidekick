@@ -18,6 +18,8 @@ extends SheetTab
 ##
 
 const DETAIL_ROUTE := preload("res://scenes/ui/routes/skill_detail_route.tscn")
+const LIFE_BATTERY_ROUTE := preload("res://scenes/ui/routes/life_battery_route.tscn")
+const BACKFIRE_ROUTE := preload("res://scenes/ui/routes/necromancy_backfire_route.tscn")
 const ICON_ROLL := preload("res://assets/dice-d20.svg")
 
 ## Narrower than this and the tab stacks instead of splitting into columns.
@@ -33,6 +35,8 @@ const TWO_COLUMN_WIDTH := 900.0
 
 var _pool_host: Container
 var _tracker_host: Container
+var _fx_tracker: DamageTrack
+var _fx_pending_host: Container
 var _selected_host: Container
 var _picker: FxPicker
 var _editing_powers: bool = false
@@ -84,9 +88,14 @@ func watched_sections() -> Array:
 
 
 func unbind() -> void:
+	if ctx != null and ctx.table != null:
+		if ctx.table.fx_energy_request_changed.is_connected(_on_fx_energy_request_changed):
+			ctx.table.fx_energy_request_changed.disconnect(_on_fx_energy_request_changed)
 	super.unbind()
 	_pool_host = null
 	_tracker_host = null
+	_fx_tracker = null
+	_fx_pending_host = null
 	_selected_host = null
 	_picker = null
 	_editing_powers = false
@@ -124,8 +133,13 @@ func _rebuild() -> void:
 
 
 func build(container: Container) -> void:
+	if ctx != null and ctx.table != null:
+		if not ctx.table.fx_energy_request_changed.is_connected(_on_fx_energy_request_changed):
+			ctx.table.fx_energy_request_changed.connect(_on_fx_energy_request_changed)
 	_pool_host = null
 	_tracker_host = null
+	_fx_tracker = null
+	_fx_pending_host = null
 	_selected_host = null
 	_picker = null
 
@@ -331,46 +345,231 @@ func _build_pool(container: Container) -> void:
 ## are. FX rests on the same table: an hour, a Resolve -- mental resolve check,
 ## and 1, 2 or 3 points back.
 ## Source: Beyond Science: A Guide to FX p. 5.
+func _on_fx_energy_request_changed() -> void:
+	if not is_visible_in_tree():
+		return
+	SummarySkillsFxSection.sync_fx_tracker(_fx_tracker, _fx_pending_host, ctx)
+	layout_changed.emit()
+
+
 func _build_energy_tracker(container: Container) -> void:
 	var doc := ctx.doc
 	var rules: AlternityRules = ctx.rules
 	var palette := ctx.palette
 	var pool: Dictionary = rules.fx.fx_energy(doc.raw())
 	var spendable := AlternityNum.as_int(pool.get("spendable", 0))
-	if spendable <= 0:
-		return
+	_fx_tracker = null
+	_fx_pending_host = null
+	if spendable > 0:
+		var parent := Widgets.section(container, "FX Energy", palette)
 
-	var parent := Widgets.section(container, "FX Energy", palette)
+		var reserved := AlternityNum.as_int(pool.get("reserved", 0))
+		if reserved > 0:
+			Widgets.metric(
+				parent, "Held by permanent powers",
+				"%d of %d" % [reserved, AlternityNum.as_int(pool.get("max", 0))], palette
+			)
 
-	var reserved := AlternityNum.as_int(pool.get("reserved", 0))
-	if reserved > 0:
-		Widgets.metric(
-			parent, "Held by permanent powers",
-			"%d of %d" % [reserved, AlternityNum.as_int(pool.get("max", 0))], palette
+		_fx_pending_host = VBoxContainer.new()
+		_fx_pending_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		parent.add_child(_fx_pending_host)
+		SummarySkillsFxSection.render_pending_fx(_fx_pending_host, ctx)
+
+		var display_used := SummarySkillsFxSection.effective_fx_energy_used(ctx, AlternityNum.as_int(pool.get("used", 0)))
+		var tracker := DamageTrack.new()
+		parent.add_child(tracker)
+		tracker.setup(palette, "Energy spent", display_used, spendable)
+		tracker.value_changed.connect(func(value: int):
+			if ctx != null and ctx.table != null and ctx.table.is_connected_to_table():
+				ctx.table.request_fx_energy_change(value)
+				return
+			doc.apply([CharacterDoc.FX], func(c): rules.fx.set_energy_used(c, value))
+			save_requested.emit())
+		_fx_tracker = tracker
+
+		Widgets.rest_row(
+			parent, palette, ctx.is_wide_layout,
+			func(degree: String):
+				if ctx != null and ctx.table != null and ctx.table.is_connected_to_table():
+					var live_pool: Dictionary = rules.fx.fx_energy(doc.raw().duplicate(true))
+					var current_used := SummarySkillsFxSection.effective_fx_energy_used(ctx, AlternityNum.as_int(live_pool.get("used", 0)))
+					var target_used := 0 if degree == "full" else maxi(0, current_used - rules.energy_recovered_for_result(degree))
+					ctx.table.request_fx_energy_change(target_used)
+					return
+				doc.apply([CharacterDoc.FX], func(c):
+					if degree == "full":
+						rules.fx.full_rest_energy(c)
+					else:
+						rules.fx.rest_energy(c, degree))
+				save_requested.emit(),
+			[
+				["8 hours: full", "full",
+					"Eight unbroken hours without using FX recover the whole pool, with no check. "
+						+ "Beyond Science: A Guide to FX p. 5."],
+			]
 		)
 
-	var tracker := DamageTrack.new()
-	parent.add_child(tracker)
-	tracker.setup(palette, "Energy spent", AlternityNum.as_int(pool.get("used", 0)), spendable)
-	tracker.value_changed.connect(func(value: int):
-		doc.apply([CharacterDoc.FX], func(c): rules.fx.set_energy_used(c, value))
-		save_requested.emit())
+	if rules.fx.is_fx_skill_selected(doc.raw(), "Necromancy"):
+		_build_life_batteries(container)
 
-	Widgets.rest_row(
-		parent, palette, ctx.is_wide_layout,
-		func(degree: String):
-			doc.apply([CharacterDoc.FX], func(c):
-				if degree == "full":
-					rules.fx.full_rest_energy(c)
-				else:
-					rules.fx.rest_energy(c, degree))
-			save_requested.emit(),
-		[
-			["8 hours: full", "full",
-				"Eight unbroken hours without using FX recover the whole pool, with no check. "
-					+ "Beyond Science: A Guide to FX p. 5."],
-		]
+
+func _build_life_batteries(container: Container) -> void:
+	var doc := ctx.doc
+	var rules: AlternityRules = ctx.rules
+	var palette := ctx.palette
+	var batteries: Array = rules.fx.life_batteries(doc.raw())
+
+	var add_btn := Button.new()
+	add_btn.name = "AddLifeBatteryButton"
+	add_btn.text = "+ Add"
+	add_btn.custom_minimum_size = Vector2(76, 32)
+	add_btn.pressed.connect(_on_add_life_battery)
+
+	var box := Widgets.section_with_action(container, "Life Batteries (%d)" % batteries.size(), add_btn, palette)
+	var intro := Widgets.muted_text(
+		box,
+		"Each mortal point of a trapped spirit provides 1 FX energy point for Necromancy spells. Drawing forces a Stamina–endurance check or the spirit dissipates (Beyond Science, pp. 31, 33).",
+		palette,
+		Widgets.FONT_CAPTION
 	)
+	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	intro.custom_minimum_size = Vector2(1, 0)
+
+	if batteries.is_empty():
+		Widgets.muted_text(box, "No life batteries carried.", palette, Widgets.FONT_CAPTION)
+		return
+
+	for b in batteries:
+		if typeof(b) != TYPE_DICTIONARY:
+			continue
+		var bid := String(b.get("id", ""))
+		var label_str := String(b.get("label", "Life Battery"))
+		var victim := String(b.get("victim_name", "")).strip_edges()
+		var rem := AlternityNum.as_int(b.get("remaining_fx", 0))
+		var max_fx := AlternityNum.as_int(b.get("max_fx", 0))
+		var end_score := AlternityNum.as_int(b.get("endurance_score", 10))
+		var dissipated := bool(b.get("dissipated", false)) or max_fx <= 0
+
+		var card := PanelContainer.new()
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		card.add_theme_stylebox_override("panel", Widgets.flat_style(palette.surface_soft, palette.border, 6, true))
+		box.add_child(card)
+
+		var margin := MarginContainer.new()
+		for side in ["left", "right", "top", "bottom"]:
+			margin.add_theme_constant_override("margin_" + side, 8)
+		card.add_child(margin)
+
+		var row := VBoxContainer.new()
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_theme_constant_override("separation", Widgets.GAP_TIGHT)
+		margin.add_child(row)
+
+		var status_str := (
+			"Empty / Dissipated"
+			if dissipated
+			else "%s — %d / %d FX  •  Spirit Endurance %d" % [
+				victim if not victim.is_empty() else "Trapped Spirit",
+				rem, max_fx, end_score,
+			]
+		)
+		var name_lbl := Widgets.text(row, label_str, palette, Widgets.FONT_DETAIL, palette.accent)
+		name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		name_lbl.custom_minimum_size = Vector2(1, 0)
+
+		var stat_lbl := Widgets.muted_text(row, status_str, palette, Widgets.FONT_CAPTION)
+		stat_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		stat_lbl.custom_minimum_size = Vector2(1, 0)
+
+		var actions := HBoxContainer.new()
+		actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		actions.add_theme_constant_override("separation", Widgets.GAP_ROW)
+		row.add_child(actions)
+
+		var fill_btn := Button.new()
+		fill_btn.text = "Fill"
+		fill_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		fill_btn.custom_minimum_size = Vector2(1, 34)
+		fill_btn.pressed.connect(func(): _on_fill_life_battery(bid))
+		actions.add_child(fill_btn)
+
+		var rm_btn := Button.new()
+		rm_btn.text = "Remove"
+		rm_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rm_btn.custom_minimum_size = Vector2(1, 34)
+		rm_btn.pressed.connect(func():
+			doc.apply([CharacterDoc.FX], func(c): rules.fx.remove_life_battery(c, bid))
+			save_requested.emit())
+		actions.add_child(rm_btn)
+
+
+func _on_add_life_battery() -> void:
+	if ctx == null or ctx.router == null:
+		return
+	var res = await ctx.router.push(LIFE_BATTERY_ROUTE, {
+		"palette": ctx.palette,
+		"mode": "add",
+		"batteries": ctx.rules.fx.life_batteries(ctx.doc.raw()),
+	})
+	if not is_instance_valid(self) or typeof(res) != TYPE_DICTIONARY:
+		return
+	ctx.doc.apply([CharacterDoc.FX], func(c):
+		ctx.rules.fx.add_life_battery(
+			c,
+			String(res.get("label", "")),
+			String(res.get("victim_name", "")),
+			AlternityNum.as_int(res.get("mortal_points", 0)),
+			AlternityNum.as_int(res.get("endurance_score", 10))
+		))
+	save_requested.emit()
+
+
+func _on_fill_life_battery(battery_id: String) -> void:
+	if ctx == null or ctx.router == null:
+		return
+	var res = await ctx.router.push(LIFE_BATTERY_ROUTE, {
+		"palette": ctx.palette,
+		"mode": "fill",
+		"battery_id": battery_id,
+		"batteries": ctx.rules.fx.life_batteries(ctx.doc.raw()),
+	})
+	if not is_instance_valid(self) or typeof(res) != TYPE_DICTIONARY:
+		return
+	var target_id := String(res.get("battery_id", battery_id))
+	if target_id.is_empty():
+		ctx.doc.apply([CharacterDoc.FX], func(c):
+			ctx.rules.fx.add_life_battery(
+				c,
+				String(res.get("label", "")),
+				String(res.get("victim_name", "")),
+				AlternityNum.as_int(res.get("mortal_points", 1)),
+				AlternityNum.as_int(res.get("endurance_score", 10))
+			))
+		save_requested.emit()
+		return
+	var outcome: Dictionary = ctx.doc.apply([CharacterDoc.FX], func(c):
+		return ctx.rules.fx.fill_life_battery(
+			c,
+			target_id,
+			String(res.get("victim_name", "")),
+			AlternityNum.as_int(res.get("mortal_points", 1)),
+			AlternityNum.as_int(res.get("endurance_score", 10))
+		))
+	save_requested.emit()
+	if bool(outcome.get("backfire", false)):
+		if ctx.checks != null:
+			await ctx.checks.run_necromancy_backfire(ctx.doc, String(outcome.get("reason", "")))
+			save_requested.emit()
+		else:
+			var picked = await ctx.router.push(BACKFIRE_ROUTE, {
+				"palette": ctx.palette,
+				"stacks": ctx.rules.fx.necromancy_flaw_stacks(ctx.doc.raw()),
+				"reason": String(outcome.get("reason", "")),
+			})
+			if is_instance_valid(self) and typeof(picked) == TYPE_DICTIONARY:
+				ctx.doc.apply([CharacterDoc.PERKS_FLAWS, CharacterDoc.FX], func(c):
+					ctx.rules.fx.apply_necromancy_backfire_flaw(c, String(picked.get("flaw_id", ""))))
+				save_requested.emit()
 
 
 func _build_primary_group_picker(parent: Container) -> void:

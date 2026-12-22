@@ -310,33 +310,33 @@
       "broad_skill": "Necromancy",
       "category": "Arcane Magic",
       "cost": 5,
-      "description": "The staple spell of classical necromancers, used to animate corpses to serve as mindless servants. Imbues dead bodies with life energy to allow movement and basic reactions. The spell's capacity is tied directly to brain mass. It can revive a single human-sized brain creature (including human, fraal, sesheyan, t'sa, and weren) or multiple creatures whose combined brain mass does not exceed a human's (such as 2 dogs, 3 cats, or 20 rats). Animated zombies obey simple, direct-verb commands (\"Attack,\" \"Guard,\" \"Walk\"). The target corpse must be within 30 meters when animated. Decay Penalties: The target corpse's state of decay penalizes the success check: +1 step for bodies dead 1–6 weeks; +2 steps for bodies dead 6–12 weeks; bodies dead over 24 weeks are unsuitable. Anatomical Synergy: A necromancer with Medical Science-medical knowledge specialty gains a check bonus of -1 step at Rank 2, -2 steps at Rank 5, -3 steps at Rank 8, and -4 steps at Rank 12. Duration: Ordinary success = 1 day; Good success = 1 week; Amazing success = 1 month. The necromancer can control a maximum number of active zombies equal to their Animate Dead specialty skill rank. Combat Forms Added: This spell does not grant the caster direct combat statistics; instead, it summons a physical Zombie creature that acts as an independent combatant with its own claw attacks and physical armor.",
-      "meta": "Cost: 5 skill points / This skill can't be used untrained / Transform spell (1 FX energy point)",
+      "description": "The staple spell of classical necromancers, used to animate corpses to serve as mindless servants. Imbues dead bodies within 30 meters with life energy to allow movement and basic reactions. Each slot covers one creature with the approximate brain size of a human (including human, fraal, sesheyan, t'sa, and weren corpses), or multiple smaller creatures up to the same combined brain mass: two medium-sized dogs, three cats or monkeys, or twenty rats. Zombies obey simple, direct-verb verbal commands (\"Guard,\" \"Attack,\" \"Walk\") and have no built-in dismiss mechanic. Decay Penalties: Less than 1 week (+0 steps); 1–6 weeks (+1 step); 6–12 weeks (+2 steps); 12–24 weeks (+3 steps); more than 24 weeks are unsuitable and cannot be animated. Synergies & Penalties: Medical Science–medical knowledge grants -1 step at rank 2, -2 at rank 5, -3 at rank 8, and -4 at rank 12. Animating a corpse drained with Steal the Soul grants a -2 step bonus. Different basic chemistry inflicts a +5 step penalty (Medical Science–xenomedicine reduces this to +3 at rank 1, +2 at rank 3, +1 at rank 6, and +0 at rank 9). Duration: Ordinary = 1 day; Good = 1 week; Amazing = 1 month. Control Limit: Maximum active zombies equal to your Animate Dead skill rank (scaled by brain mass). Baseline Human/Mechalus Zombie (Beyond Science, pp. 82, 85): STR 12, DEX 8, CON 14, INT 3, WIL 3, PER 1; Durability 14s/14w/7m/7f; Action Check 9+/8/4/2, #Actions 2, Walk 4; Claws 13/6/3 (d4+2s / d4w / d4+2w, LI/O); +1 melee RM; Armor d4 LI, d4 HI, d4-2 En; Stun vanishes at start of next round and never dazed.",
+      "meta": "Cost: 5 skill points / This skill can't be used untrained / Transform spell (1 FX energy point) / Range: 30m",
       "name": "Animate dead",
       "rank_benefits": {
-        "6": "Rank 6 (More Durable Zombies): Any zombie animated by the caster receives a permanent +1 bonus to all of its durability ratings.",
-        "12": "Rank 12: This durability rating bonus increases to +2."
+        "6": "Rank 6 (More Durable Zombies ⊗ — cannot be purchased early): Every zombie you animate gains +1 to each of its durability ratings (Stun, Wound, Mortal, Fatigue).",
+        "12": "Rank 12 (More Durable Zombies ⊗ — cannot be purchased early): This bonus increases to +2 to each of its durability ratings."
       },
       "sections": [
         {
           "kind": "text",
           "title": "What it is",
-          "body": "The staple spell of classical necromancers, used to animate corpses to serve as mindless servants."
+          "body": "The staple spell of classical necromancers, used to animate dead bodies within 30 meters to serve as mindless servants."
         },
         {
           "kind": "text",
-          "title": "How it Works",
-          "body": "Imbues dead bodies with life energy to allow movement and basic reactions. The spell's capacity is tied directly to brain mass. It can revive a single human-sized brain creature (including human, fraal, sesheyan, t'sa, and weren) or multiple creatures whose combined brain mass does not exceed a human's (such as 2 dogs, 3 cats, or 20 rats). Animated zombies obey simple, direct-verb commands (\"Attack,\" \"Guard,\" \"Walk\"). The target corpse must be within 30 meters when animated."
+          "title": "How it Works & Brain-Mass Scaling",
+          "body": "Imbues dead bodies within 30 meters with life energy to allow movement and basic reactions. Each slot covers one creature with the approximate brain size of a human (including human, fraal, sesheyan, t'sa, and weren corpses), or multiple smaller creatures up to the same combined brain mass: two medium-sized dogs, three cats or monkeys, or twenty rats. Zombies obey simple, direct-verb verbal commands (\"Guard,\" \"Attack,\" \"Walk\") and persist until their duration expires, they are dispelled, or they are destroyed."
         },
         {
           "kind": "text",
-          "title": "Decay Penalties",
-          "body": "The target corpse's state of decay penalizes the success check: +1 step for bodies dead 1–6 weeks; +2 steps for bodies dead 6–12 weeks; bodies dead over 24 weeks are unsuitable."
+          "title": "Corpse Decay Penalties",
+          "body": "Less than 1 week: +0 steps. 1–6 weeks: +1 step penalty. 6–12 weeks: +2 step penalty. 12–24 weeks: +3 step penalty. More than 24 weeks: Unsuitable (cannot be animated)."
         },
         {
           "kind": "text",
-          "title": "Anatomical Synergy",
-          "body": "A necromancer with Medical Science-medical knowledge specialty gains a check bonus of -1 step at Rank 2, -2 steps at Rank 5, -3 steps at Rank 8, and -4 steps at Rank 12."
+          "title": "Synergies, Penalties & Necromancy Risks",
+          "body": "Medical Knowledge Synergy: Ranks in Medical Science–medical knowledge grant -1 step at rank 2, -2 at rank 5, -3 at rank 8, and -4 at rank 12. Steal the Soul Synergy: Draining a victim with Steal the Soul grants a -2 step bonus when animating that corpse. Alien Chemistry Penalty: Creatures with different basic chemistry impose +5 steps (Medical Science–xenomedicine reduces this to +3 at rank 1, +2 at rank 3, +1 at rank 6, and 0 at rank 9). Critical Failure: Forces a Personality feat check; failure inflicts Poor Looks, Obsessed, or Phobia (stackable). Empty FX Pool: Fuel with 2 Fatigue points (Life Force Substitution) or draw 1 FX from a filled Life Battery (trapped spirit rolls Stamina–endurance or dissipates)."
         },
         {
           "kind": "outcomes",
@@ -347,32 +347,32 @@
         },
         {
           "kind": "text",
-          "title": "Zombie Control Limit",
-          "body": "The necromancer can control a maximum number of active zombies equal to their Animate Dead specialty skill rank."
+          "title": "Control Limit",
+          "body": "You can control a maximum number of active zombies equal to your Animate Dead skill rank (scaled by brain mass)."
         },
         {
           "kind": "text",
-          "title": "Combat Forms Added",
-          "body": "Attack/Defense Form: This spell does not grant the caster direct combat statistics; instead, it summons a physical Zombie creature that acts as an independent combatant with its own claw attacks and physical armor."
+          "title": "Animated Zombie Baseline (Beyond Science, pp. 82, 85)",
+          "body": "Human/Mechalus Zombie: STR 12 | DEX 8 | CON 14 | INT 3 | WIL 3 | PER 1. Durability: 14 Stun / 14 Wound / 7 Mortal / 7 Fatigue. Action Check: 9+ / 8 / 4 / 2 (#Actions: 2, Walk 4, Reaction Marginal/1, Last Resorts 1). Claws: 13 / 6 / 3, d4+2s / d4w / d4+2w (LI/O). Defenses: +1 melee RM; Armor d4 (LI), d4 (HI), d4-2 (En). Traits: Stun vanishes at the start of the next combat round; never dazed; immune to disease, most poisons, fatigue, vacuum/radiation/extremes. Variations: Fraal (-1 STR/CON), Sesheyan (-1 STR/CON, no flight), T'sa (+2 armor in all categories), Weren (+1 STR/CON, keeps normal claw damage, no camouflage)."
         },
         {
           "kind": "ranks",
-          "title": "Specialty Rank Benefits",
+          "title": "Specialty Rank Benefits (⊗ Cannot Be Purchased Early)",
           "entries": [
             {
               "rank": 6,
-              "title": "More Durable Zombies",
-              "body": "Any zombie animated by the caster receives a permanent +1 bonus to all of its durability ratings."
+              "title": "More Durable Zombies (⊗)",
+              "body": "Every zombie you animate gains +1 to each of its durability ratings (cannot be purchased early)."
             },
             {
               "rank": 12,
-              "title": "Increased Durability",
-              "body": "This durability rating bonus increases to +2."
+              "title": "More Durable Zombies (⊗)",
+              "body": "This bonus increases to +2 to each of its durability ratings (cannot be purchased early)."
             }
           ]
         }
       ],
-      "source": "Beyond Science: A Guide to FX, pg. 32",
+      "source": "Beyond Science: A Guide to FX, pp. 3, 31–33, 82, 85",
       "untrained": false,
       "fx_cost": 1,
       "supplement": "beyond_science"
@@ -845,11 +845,35 @@
       "broad_skill": "Druidism",
       "category": "Faith",
       "cost": 5.0,
-      "description": "Governing Ability: Will (WIL). Player Notes: Material Restrictions: Invoking this miracle on worked stone (like a statue) inflicts a +1 step penalty. Invoking it on manufactured aggregate stone-like material (like bricks or concrete) inflicts a +2 step penalty. Duration Boosting: Each additional FX energy point spent at invocation increases the elemental's duration by 50%. Full Text: This miracle focuses energy into a piece of stone, giving it mobility and limited intelligence. The created creature, called an earth elemental, is slow but strong. It unquestioningly obeys the orders of the druid who summoned it. The elemental can be used to move objects, dig or fill holes, act as an ally in combat, or perform similar raw physical tasks. The miracle lasts 10 minutes plus 10 minutes for every degree of success of the skill check.",
-      "meta": "Cost: 5 skill points / Untrained use not specified / Transform miracle (1 FX energy point)",
+      "description": "Focuses energy into a piece of stone, creating an Earth Elemental that unquestioningly obeys the druid. Duration: 10 minutes + 10 minutes per degree of success (Ordinary 20 min, Good 30 min, Amazing 40 min); each extra FX point spent increases duration by 50%. Material Penalties: Worked stone (statue) +1 step; manufactured/aggregate stone (bricks, concrete) +2 steps. Earth Elemental (Beyond Science, p. 78): STR 15, DEX 6, CON 16, INT 4, WIL 8, PER 1; Durability 16/16/8/8; Action Check 10+/9/4/2 (#Actions 2, Walk 4); Pummel 18/9/4 (d6+3s / d6+5s / d4+3w, LI/O); +3 melee RM, -1 ranged RM; Armor d6+2 LI, d4+2 HI, d4 En; immune to mental effects.",
+      "meta": "Cost: 5 skill points / Untrained use permitted / Transform miracle (1+ FX energy points)",
       "name": "Child of the earth mother",
       "rank_benefits": {},
-      "source": "Beyond Science: A Guide to FX, pg. 41",
+      "sections": [
+        {
+          "kind": "text",
+          "title": "What it is",
+          "body": "Focuses earth energy into a piece of stone, giving it mobility and limited intelligence as a slow, strong Earth Elemental that unquestioningly obeys the druid."
+        },
+        {
+          "kind": "text",
+          "title": "Material Penalties & Duration Boosting",
+          "body": "Natural stone: +0 steps. Worked stone (such as a statue): +1 step penalty. Manufactured or aggregate stone (such as bricks or concrete): +2 step penalty. Each additional FX energy point spent at invocation increases the elemental's duration by 50%."
+        },
+        {
+          "kind": "outcomes",
+          "title": "Base Duration (1 FX)",
+          "ordinary": "20 minutes",
+          "good": "30 minutes",
+          "amazing": "40 minutes"
+        },
+        {
+          "kind": "text",
+          "title": "Earth Elemental Baseline (Beyond Science, p. 78)",
+          "body": "STR 15 | DEX 6 | CON 16 | INT 4 | WIL 8 | PER 1. Durability: 16 Stun / 16 Wound / 8 Mortal / 8 Fatigue. Action Check: 10+ / 9 / 4 / 2 (#Actions: 2, Walk 4, Reaction Marginal/1, Last Resorts 0). Attack: Pummel 18 / 9 / 4, d6+3s / d6+5s / d4+3w (LI/O). Defenses: +3 melee RM, -1 ranged RM; Armor d6+2 (LI), d4+2 (HI), d4 (En); immune to mental effects and feels no pain. Crumbles or returns to rock shape when destroyed or duration ends."
+        }
+      ],
+      "source": "Beyond Science: A Guide to FX, pp. 37, 40–41, 77–78",
       "untrained": true,
       "fx_cost": 1,
       "fx_cost_max": 5,
@@ -2607,14 +2631,71 @@
       "broad_skill": "Druidism",
       "category": "Faith",
       "cost": 4.0,
-      "description": "This miracle allows the druid to form a powerful empathic bond with an animal to sense and influence emotions, communicate, or summon them.",
-      "meta": "Transform miracle; 1 FX energy point",
+      "description": "Allows the druid to form an empathic bond with a living natural animal (with Animal INT/PER): (1) Empathic Influence (sense/influence emotions, even trained guard animals), (2) Communication (limited by animal perception), or (3) Summoning (2 full rounds to invoke; 100m range; arrives in d4+1 minutes; base duration 10 minutes). Base Summon: 1 animal of 45–175 kg (e.g. medium/large dog, python), up to 3 creatures of 25–45 kg (e.g. cat, rattlesnake), or up to 10 creatures under 10 kg (e.g. squirrels, rats). Summoned animals are well-disposed but not compelled to obey. Alien animals impose +1 to +3 steps.",
+      "meta": "Cost: 4 skill points / Untrained use permitted / Transform miracle (1 FX energy point)",
       "name": "Kinship of beasts",
       "rank_benefits": {
-        "12": "At rank 12, the druid can summon a single animal of any size.",
-        "4": "At rank 4, the druid can summon twice as many animals as listed...",
-        "8": "At rank 8, four times as many..."
+        "3": "Rank 3 (Increased Duration ⊗ — cannot be purchased early): Duration increases by +10 minutes (20 minutes total).",
+        "4": "Rank 4 (More Animals ⊗ — cannot be purchased early): Summon twice as many animals as listed, or a single animal up to 900 kg (e.g. tiger, gorilla, bear).",
+        "6": "Rank 6 (Increased Duration ⊗ — cannot be purchased early): Duration increases by +10 minutes (30 minutes total).",
+        "8": "Rank 8 (More Animals ⊗ — cannot be purchased early): Summon four times as many animals as listed, or two animals up to 900 kg, or a single animal up to 1 metric ton (e.g. horse, crocodile).",
+        "9": "Rank 9 (Increased Duration ⊗ — cannot be purchased early): Duration increases by +10 minutes (40 minutes total).",
+        "12": "Rank 12 (More Animals ⊗ — cannot be purchased early): Summon a single animal of any size."
       },
+      "sections": [
+        {
+          "kind": "text",
+          "title": "What it is",
+          "body": "Forms an empathic bond with living natural animals (creatures with an Animal listing for Intelligence and Personality) to sense/influence emotions, communicate, or summon them."
+        },
+        {
+          "kind": "text",
+          "title": "Three Effects",
+          "body": "1. Empathic Influence: Sense and influence an animal's emotions (even trained guard animals). 2. Communication: Speak with the animal within the limits of its perception and intelligence. 3. Summoning: Takes 2 full rounds to invoke; calls animals within 100 meters (arriving in d4+1 minutes) for 10 minutes base duration. Summoned animals are well-disposed toward the druid but are not compelled to obey or risk their lives."
+        },
+        {
+          "kind": "text",
+          "title": "Summoning Limits & Alien Penalty",
+          "body": "Base Summon: 1 animal of 45–175 kg (e.g. medium/large dog, python), OR up to 3 creatures of 25–45 kg (e.g. cat, rattlesnake), OR up to 10 creatures under 10 kg each (e.g. squirrels, rats). Nonterrestrial (alien) animals impose a +1 to +3 step penalty at GM discretion."
+        },
+        {
+          "kind": "ranks",
+          "title": "Specialty Rank Benefits (⊗ Cannot Be Purchased Early)",
+          "entries": [
+            {
+              "rank": 3,
+              "title": "Increased Duration (⊗)",
+              "body": "Duration increases by +10 minutes (20 minutes total)."
+            },
+            {
+              "rank": 4,
+              "title": "More Animals (⊗)",
+              "body": "Summon twice as many animals as listed, or a single animal of up to 900 kg (e.g. tiger, gorilla, bear)."
+            },
+            {
+              "rank": 6,
+              "title": "Increased Duration (⊗)",
+              "body": "Duration increases by +10 minutes (30 minutes total)."
+            },
+            {
+              "rank": 8,
+              "title": "More Animals (⊗)",
+              "body": "Summon four times as many animals as listed, or two animals up to 900 kg, or a single animal up to 1 metric ton (e.g. horse, crocodile)."
+            },
+            {
+              "rank": 9,
+              "title": "Increased Duration (⊗)",
+              "body": "Duration increases by +10 minutes (40 minutes total)."
+            },
+            {
+              "rank": 12,
+              "title": "More Animals (⊗)",
+              "body": "Summon a single animal of any size."
+            }
+          ]
+        }
+      ],
+      "source": "Beyond Science: A Guide to FX, pp. 37, 40–41",
       "untrained": true,
       "fx_cost": 1,
       "supplement": "beyond_science"

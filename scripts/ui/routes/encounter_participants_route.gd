@@ -44,8 +44,10 @@ func configure(props: Dictionary) -> void:
 		row.add_theme_constant_override("separation", 12)
 		box.add_child(row)
 		PortraitView.add_to(row, String(entry.get("portrait", "")), String(entry.get("name", "")), palette, 48)
+		var kind := String(entry.get("kind", ActionRound.KIND_PLAYER))
+		var suffix := " (NPC)" if kind == ActionRound.KIND_NPC else (" (Companion)" if kind == ActionRound.KIND_COMPANION else "")
 		var pick := CheckBox.new()
-		pick.text = "%s%s" % [String(entry.get("name", "")), " (NPC)" if entry.get("kind") == ActionRound.KIND_NPC else ""]
+		pick.text = "%s%s" % [String(entry.get("name", "")), suffix]
 		pick.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		pick.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		pick.clip_text = true

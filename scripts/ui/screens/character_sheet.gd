@@ -41,6 +41,8 @@ const TAB_TABLE := preload("res://scenes/ui/tabs/tab_table.tscn")
 const OPTIONAL_RULES_ROUTE := preload("res://scenes/ui/routes/optional_rules_route.tscn")
 const THEME_ROUTE := preload("res://scenes/ui/routes/theme_route.tscn")
 const EXPORT_ROUTE := preload("res://scenes/ui/routes/export_character_route.tscn")
+const TURN_GUIDE_ROUTE := preload("res://scenes/ui/routes/turn_guide_route.tscn")
+const SKILL_PICK_ROUTE := preload("res://scenes/ui/routes/skill_pick_route.tscn")
 const TAB_CYBERTECH := preload("res://scenes/ui/tabs/tab_cybertech.tscn")
 const TAB_PERKS_FLAWS := preload("res://scenes/ui/tabs/tab_perks_flaws.tscn")
 
@@ -113,6 +115,10 @@ func setup(ctx: SheetContext, store: CharacterStore) -> void:
 		_ctx.table.attack_resolved.connect(_on_table_attack_resolved)
 		_ctx.table.ap_applied.connect(_on_table_ap_applied)
 		_ctx.table.perk_flaw_applied.connect(_on_table_perk_flaw_applied)
+		_ctx.table.damage_changed_by_table.connect(_on_table_damage_changed)
+		_ctx.table.durability_request_rejected.connect(_on_table_durability_rejected)
+		_ctx.table.fx_energy_changed_by_table.connect(_on_table_fx_energy_changed)
+		_ctx.table.fx_energy_request_rejected.connect(_on_table_fx_energy_rejected)
 		_ctx.table.buff_applied.connect(_on_table_buff_applied)
 		_ctx.table.scene_ended.connect(_on_table_scene_ended)
 		_ctx.table.trouble.connect(_on_table_trouble)
@@ -146,6 +152,10 @@ func _exit_tree() -> void:
 			[_ctx.table.attack_resolved, _on_table_attack_resolved],
 			[_ctx.table.ap_applied, _on_table_ap_applied],
 			[_ctx.table.perk_flaw_applied, _on_table_perk_flaw_applied],
+			[_ctx.table.damage_changed_by_table, _on_table_damage_changed],
+			[_ctx.table.durability_request_rejected, _on_table_durability_rejected],
+			[_ctx.table.fx_energy_changed_by_table, _on_table_fx_energy_changed],
+			[_ctx.table.fx_energy_request_rejected, _on_table_fx_energy_rejected],
 			[_ctx.table.buff_applied, _on_table_buff_applied],
 			[_ctx.table.scene_ended, _on_table_scene_ended],
 			[_ctx.table.trouble, _on_table_trouble],
@@ -435,12 +445,10 @@ func _refresh_incoming_banner() -> void:
 			var border_color: Color = _ctx.palette.warning if hits else _ctx.palette.border
 			_banner_card.add_theme_stylebox_override("panel", Widgets.flat_style(_ctx.palette.surface_soft, border_color, 8, true))
 
-			_banner_roll_btn.remove_theme_stylebox_override("normal")
-			_banner_roll_btn.add_theme_stylebox_override("normal", Widgets.flat_style(_ctx.palette.surface, _ctx.palette.warning if hits else _ctx.palette.accent, 6))
+			Widgets.apply_button_style(_banner_roll_btn, _ctx.palette.surface, _ctx.palette.warning if hits else _ctx.palette.accent, 6)
 			_banner_roll_btn.add_theme_color_override("font_color", _ctx.palette.text)
 
-			_banner_dismiss_btn.remove_theme_stylebox_override("normal")
-			_banner_dismiss_btn.add_theme_stylebox_override("normal", Widgets.flat_style(_ctx.palette.surface, _ctx.palette.border, 6))
+			Widgets.apply_button_style(_banner_dismiss_btn, _ctx.palette.surface, _ctx.palette.border, 6)
 			_banner_dismiss_btn.add_theme_color_override("font_color", _ctx.palette.text)
 
 			_banner_icon.texture = ICON_ATTACK
@@ -468,12 +476,10 @@ func _refresh_incoming_banner() -> void:
 		_current_notification = {}
 		_banner_card.add_theme_stylebox_override("panel", Widgets.flat_style(_ctx.palette.surface_soft, _ctx.palette.accent, 8, true))
 
-		_banner_roll_btn.remove_theme_stylebox_override("normal")
-		_banner_roll_btn.add_theme_stylebox_override("normal", Widgets.flat_style(_ctx.palette.surface, _ctx.palette.accent, 6))
+		Widgets.apply_button_style(_banner_roll_btn, _ctx.palette.surface, _ctx.palette.accent, 6)
 		_banner_roll_btn.add_theme_color_override("font_color", _ctx.palette.text)
 
-		_banner_dismiss_btn.remove_theme_stylebox_override("normal")
-		_banner_dismiss_btn.add_theme_stylebox_override("normal", Widgets.flat_style(_ctx.palette.surface, _ctx.palette.border, 6))
+		Widgets.apply_button_style(_banner_dismiss_btn, _ctx.palette.surface, _ctx.palette.border, 6)
 		_banner_dismiss_btn.add_theme_color_override("font_color", _ctx.palette.text)
 
 		_banner_icon.texture = ICON_DICE
@@ -498,12 +504,10 @@ func _refresh_incoming_banner() -> void:
 			_current_notification = {}
 			_banner_card.add_theme_stylebox_override("panel", Widgets.flat_style(_ctx.palette.surface_soft, _ctx.palette.accent, 8, true))
 
-			_banner_roll_btn.remove_theme_stylebox_override("normal")
-			_banner_roll_btn.add_theme_stylebox_override("normal", Widgets.flat_style(_ctx.palette.surface, _ctx.palette.accent, 6))
+			Widgets.apply_button_style(_banner_roll_btn, _ctx.palette.surface, _ctx.palette.accent, 6)
 			_banner_roll_btn.add_theme_color_override("font_color", _ctx.palette.text)
 
-			_banner_dismiss_btn.remove_theme_stylebox_override("normal")
-			_banner_dismiss_btn.add_theme_stylebox_override("normal", Widgets.flat_style(_ctx.palette.surface, _ctx.palette.border, 6))
+			Widgets.apply_button_style(_banner_dismiss_btn, _ctx.palette.surface, _ctx.palette.border, 6)
 			_banner_dismiss_btn.add_theme_color_override("font_color", _ctx.palette.text)
 
 			_banner_icon.texture = ICON_DICE
@@ -531,8 +535,7 @@ func _refresh_incoming_banner() -> void:
 		_current_notification = {}
 		_banner_card.add_theme_stylebox_override("panel", Widgets.flat_style(_ctx.palette.surface_soft, _ctx.palette.accent, 8, true))
 
-		_banner_roll_btn.remove_theme_stylebox_override("normal")
-		_banner_roll_btn.add_theme_stylebox_override("normal", Widgets.flat_style(_ctx.palette.surface, _ctx.palette.accent, 6))
+		Widgets.apply_button_style(_banner_roll_btn, _ctx.palette.surface, _ctx.palette.accent, 6)
 		_banner_roll_btn.add_theme_color_override("font_color", _ctx.palette.text)
 
 		_banner_icon.texture = ICON_ATTACK
@@ -543,7 +546,7 @@ func _refresh_incoming_banner() -> void:
 			var phase_str: String = _ctx.table.active_round.phase_name().capitalize()
 			round_info = "Round %d (%s Phase): " % [_ctx.table.active_round.number, phase_str]
 		_banner_label.text = "%sIt is your turn to act!" % round_info
-		_banner_roll_btn.text = "Open Table"
+		_banner_roll_btn.text = "Play Turn" if _active_id == "table" else "Open Table"
 		_banner_roll_btn.visible = true
 		_banner_dismiss_btn.visible = false
 		_banner_container.visible = true
@@ -560,12 +563,10 @@ func _refresh_incoming_banner() -> void:
 		var border_color: Color = _ctx.palette.warning if is_warning else _ctx.palette.accent
 		_banner_card.add_theme_stylebox_override("panel", Widgets.flat_style(_ctx.palette.surface_soft, border_color, 8, true))
 
-		_banner_roll_btn.remove_theme_stylebox_override("normal")
-		_banner_roll_btn.add_theme_stylebox_override("normal", Widgets.flat_style(_ctx.palette.surface, _ctx.palette.accent, 6))
+		Widgets.apply_button_style(_banner_roll_btn, _ctx.palette.surface, _ctx.palette.accent, 6)
 		_banner_roll_btn.add_theme_color_override("font_color", _ctx.palette.text)
 
-		_banner_dismiss_btn.remove_theme_stylebox_override("normal")
-		_banner_dismiss_btn.add_theme_stylebox_override("normal", Widgets.flat_style(_ctx.palette.surface, _ctx.palette.border, 6))
+		Widgets.apply_button_style(_banner_dismiss_btn, _ctx.palette.surface, _ctx.palette.border, 6)
 		_banner_dismiss_btn.add_theme_color_override("font_color", _ctx.palette.text)
 
 		var notif_icon = _current_notification.get("icon")
@@ -623,7 +624,12 @@ func _on_banner_roll_pressed() -> void:
 			_refresh_tab_badges()
 
 		BannerType.YOUR_TURN:
-			_select_tab("table")
+			if _active_id != "table":
+				_select_tab("table")
+				_scroll_to_section_deferred("table")
+			else:
+				_scroll_to_section_deferred("table")
+				await _open_turn_guide()
 
 		BannerType.NOTIFICATION:
 			if bool(_current_notification.get("reconnect_action", false)) and _ctx != null and _ctx.table != null:
@@ -657,6 +663,97 @@ func _on_banner_dismiss_pressed() -> void:
 			_notifications.erase(_current_notification)
 			_refresh_incoming_banner()
 			_refresh_tab_badges()
+
+
+func _scroll_to_section_deferred(tab_id: String) -> void:
+	_scroll_to_section(tab_id)
+
+
+func _scroll_to_section(tab_id: String) -> void:
+	await get_tree().process_frame
+	if not is_instance_valid(self) or _active_id != tab_id:
+		return
+	if _content_scroll == null or not is_instance_valid(_content_scroll):
+		return
+	var tab = _instances.get(tab_id)
+	if tab == null or not is_instance_valid(tab) or not tab.has_method("combat_section_control"):
+		return
+	var target: Control = tab.combat_section_control()
+	if target == null or not is_instance_valid(target):
+		return
+	var delta_y := target.global_position.y - _content_scroll.global_position.y
+	var desired := maxi(0, int(round(_content_scroll.scroll_vertical + delta_y - 8.0)))
+	_content_scroll.scroll_vertical = desired
+
+
+func _open_turn_guide() -> void:
+	if _ctx == null or _ctx.router == null or _ctx.table == null:
+		return
+	var fight: ActionRound = _ctx.table.active_round
+	if fight == null or fight.state != ActionRound.STATE_ACTIVE:
+		return
+	var mine: Dictionary = _ctx.table.my_combatant()
+	var my_id := String(mine.get("id", ""))
+	var table_tab = _instances.get("table")
+	var has_weapons := false
+	var has_fx := false
+	if _ctx.doc != null and _ctx.rules != null:
+		var summary := _ctx.doc.summary()
+		var eq_summary: Dictionary = summary.get("equipment", {}) if typeof(summary.get("equipment")) == TYPE_DICTIONARY else {}
+		var forms = eq_summary.get("attack_forms", [])
+		has_weapons = typeof(forms) == TYPE_ARRAY and not (forms as Array).is_empty()
+		has_fx = _is_available(_definition_for("fx"))
+	var props := {
+		"palette": _ctx.palette,
+		"round_number": fight.number,
+		"phase_name": fight.phase_name(),
+		"actions_remaining": fight.actions_remaining(my_id) if not my_id.is_empty() else 0,
+		"opportunities_remaining": fight.opportunities_remaining(my_id) if not my_id.is_empty() else 0,
+		"has_weapons": has_weapons,
+		"has_fx": has_fx,
+		"can_dodge": table_tab != null and table_tab.has_method("can_dodge_now") and table_tab.can_dodge_now(),
+		"is_dodging": _ctx.table.is_dodging(),
+		"can_postpone": table_tab != null and table_tab.has_method("can_postpone_now") and table_tab.can_postpone_now(),
+	}
+	var choice = await _ctx.router.push(TURN_GUIDE_ROUTE, props)
+	if not is_instance_valid(self) or typeof(choice) != TYPE_DICTIONARY:
+		return
+	var action := String(choice.get("action", ""))
+	match action:
+		"attack":
+			_select_tab("summary")
+			_scroll_to_section_deferred("summary")
+		"throw":
+			if _ctx.checks != null and _ctx.doc != null and _ctx.rules != null:
+				var throw_skill: Dictionary = _ctx.rules.get_skill_by_id(AlternityRulesCombat.SKILL_THROW, _ctx.doc.raw())
+				if not throw_skill.is_empty():
+					await _ctx.checks.run(_ctx.doc, throw_skill)
+					if is_instance_valid(self):
+						_save()
+		"fx":
+			_select_tab("fx")
+		"skill_check":
+			if _ctx.checks != null and _ctx.doc != null:
+				var skill = await _ctx.router.push(SKILL_PICK_ROUTE, {
+					"palette": _ctx.palette,
+					"rules": _ctx.rules,
+					"character": _ctx.doc.raw(),
+					"include_fx": true,
+					"title": "What do you want to roll?",
+				})
+				if is_instance_valid(self) and typeof(skill) == TYPE_DICTIONARY and not skill.is_empty():
+					await _ctx.checks.run(_ctx.doc, skill)
+					if is_instance_valid(self):
+						_save()
+		"dodge":
+			if table_tab != null and is_instance_valid(table_tab) and table_tab.has_method("trigger_dodge"):
+				await table_tab.trigger_dodge()
+		"postpone":
+			if table_tab != null and is_instance_valid(table_tab) and table_tab.has_method("trigger_postpone"):
+				table_tab.trigger_postpone()
+	if is_instance_valid(self):
+		_refresh_incoming_banner()
+		_refresh_tab_badges()
 
 
 ## Queue a notification banner for character changes (damage taken, awards, recovery, etc.)
@@ -829,6 +926,32 @@ func _on_table_perk_flaw_applied(kind: String, option_name: String, reason: Stri
 	notify_character_change(ICON_DICE, msg, "View Perks/Flaws", "perks_flaws", kind == "flaw")
 
 
+func _on_table_damage_changed(source: String, summary: String) -> void:
+	var detail := summary if not summary.is_empty() else "Durability updated"
+	if source == "gm":
+		notify_character_change(ICON_ATTACK, "The GM updated your durability: %s." % detail, "View Summary", "summary", true)
+	else:
+		notify_character_change(ICON_DICE, "The GM approved your durability change: %s." % detail, "View Summary", "summary", false)
+
+
+func _on_table_durability_rejected(summary: String) -> void:
+	var msg := "The GM rejected your durability change." if summary.is_empty() else "The GM rejected your durability change (%s)." % summary
+	notify_character_change(ICON_ATTACK, msg, "View Summary", "summary", true)
+
+
+func _on_table_fx_energy_changed(source: String, summary: String) -> void:
+	var detail := summary if not summary.is_empty() else "FX energy updated"
+	if source == "gm":
+		notify_character_change(ICON_DICE, "The GM updated your FX energy: %s." % detail, "View Summary", "summary", false)
+	else:
+		notify_character_change(ICON_DICE, "The GM approved your FX energy change: %s." % detail, "View Summary", "summary", false)
+
+
+func _on_table_fx_energy_rejected(summary: String) -> void:
+	var msg := "The GM rejected your FX energy change." if summary.is_empty() else "The GM rejected your FX energy change (%s)." % summary
+	notify_character_change(ICON_ATTACK, msg, "View Summary", "summary", true)
+
+
 func _on_table_buff_applied(buff: Dictionary) -> void:
 	var caster := String(buff.get("caster_name", "An ally")).strip_edges()
 	if caster.is_empty():
@@ -975,6 +1098,8 @@ func _select_tab(id: String) -> void:
 		tab.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		tab.save_requested.connect(_save)
 		tab.layout_changed.connect(_apply_scroll_mode)
+		if tab.has_signal("turn_guide_requested"):
+			tab.turn_guide_requested.connect(_open_turn_guide)
 		_content_host.add_child(tab)
 		tab.bind(_ctx)
 		_instances[id] = tab
@@ -983,6 +1108,7 @@ func _select_tab(id: String) -> void:
 		_instances[tab_id].visible = tab_id == id
 
 	_apply_scroll_mode()
+	_refresh_incoming_banner()
 
 
 ## Mirror the active tab's scroll contract onto the sheet's own scroll.

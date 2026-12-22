@@ -1,0 +1,1027 @@
+{
+  "version": 1,
+  "templates": [
+    {
+      "id": "zombie_human",
+      "name": "Zombie (Human / Mechalus)",
+      "category": "undead",
+      "source_skill": "Animate dead",
+      "control_pool": "animate_dead",
+      "slot_cost": 1.0,
+      "dismiss_label": "Remove / Destroy",
+      "species_variant": "Human / Mechalus",
+      "abilities": { "STR": 12, "DEX": 8, "CON": 14, "INT": 3, "WIL": 3, "PER": 1 },
+      "durability": { "stun": 14, "wound": 14, "mortal": 7, "fatigue": 7 },
+      "action_check": { "marginal": 9, "ordinary": 8, "good": 4, "amazing": 2 },
+      "actions": 2,
+      "move": "Walk 4",
+      "reaction": "Marginal / 1",
+      "last_resorts": 1,
+      "attacks": [
+        {
+          "name": "Claws",
+          "ordinary": 13,
+          "good": 6,
+          "amazing": 3,
+          "die": "+d0",
+          "damage": "d4+2s / d4w / d4+2w",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": 1,
+        "ranged_rm": 0,
+        "armor_li": "d4",
+        "armor_hi": "d4",
+        "armor_en": "d4-2",
+        "notes": "+1 RM vs. melee attacks."
+      },
+      "skills": [
+        { "name": "Unarmed–brawl", "ordinary": 13, "good": 6, "amazing": 3 },
+        { "name": "Stamina–endurance", "ordinary": 15, "good": 7, "amazing": 3 },
+        { "name": "Stamina–resist pain", "ordinary": 15, "good": 7, "amazing": 3 }
+      ],
+      "traits": {
+        "undead_stun_clear": true,
+        "no_daze": true,
+        "immune_fatigue": true,
+        "immune_mental": false,
+        "notes": [
+          "Stun vanishes at the start of the next combat round.",
+          "Never dazed by stun, wound, or mortal damage; fights until 0 mortal points remain.",
+          "Does not need air, food, or sleep; immune to disease, most poisons, fatigue, radiation, and extreme temperatures.",
+          "Obeys simple verbal commands (\"Guard\", \"Attack\", \"Walk\")."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, pp. 32, 82, 85"
+    },
+    {
+      "id": "zombie_fraal",
+      "name": "Zombie (Fraal)",
+      "category": "undead",
+      "source_skill": "Animate dead",
+      "control_pool": "animate_dead",
+      "slot_cost": 1.0,
+      "dismiss_label": "Remove / Destroy",
+      "species_variant": "Fraal",
+      "abilities": { "STR": 11, "DEX": 8, "CON": 13, "INT": 3, "WIL": 3, "PER": 1 },
+      "durability": { "stun": 13, "wound": 13, "mortal": 7, "fatigue": 7 },
+      "action_check": { "marginal": 9, "ordinary": 8, "good": 4, "amazing": 2 },
+      "actions": 2,
+      "move": "Walk 4",
+      "reaction": "Marginal / 1",
+      "last_resorts": 1,
+      "attacks": [
+        {
+          "name": "Claws",
+          "ordinary": 12,
+          "good": 6,
+          "amazing": 3,
+          "die": "+d0",
+          "damage": "d4+2s / d4w / d4+2w",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": 1,
+        "ranged_rm": 0,
+        "armor_li": "d4",
+        "armor_hi": "d4",
+        "armor_en": "d4-2",
+        "notes": "+1 RM vs. melee attacks."
+      },
+      "skills": [
+        { "name": "Unarmed–brawl", "ordinary": 12, "good": 6, "amazing": 3 },
+        { "name": "Stamina–endurance", "ordinary": 14, "good": 7, "amazing": 3 },
+        { "name": "Stamina–resist pain", "ordinary": 14, "good": 7, "amazing": 3 }
+      ],
+      "traits": {
+        "undead_stun_clear": true,
+        "no_daze": true,
+        "immune_fatigue": true,
+        "immune_mental": false,
+        "notes": [
+          "Fraal variation: STR and CON 1 point lower than human zombie.",
+          "Stun vanishes at the start of the next combat round; never dazed.",
+          "Does not need air, food, or sleep; immune to disease, most poisons, and fatigue."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, pp. 32, 82, 85"
+    },
+    {
+      "id": "zombie_sesheyan",
+      "name": "Zombie (Sesheyan)",
+      "category": "undead",
+      "source_skill": "Animate dead",
+      "control_pool": "animate_dead",
+      "slot_cost": 1.0,
+      "dismiss_label": "Remove / Destroy",
+      "species_variant": "Sesheyan",
+      "abilities": { "STR": 11, "DEX": 8, "CON": 13, "INT": 3, "WIL": 3, "PER": 1 },
+      "durability": { "stun": 13, "wound": 13, "mortal": 7, "fatigue": 7 },
+      "action_check": { "marginal": 9, "ordinary": 8, "good": 4, "amazing": 2 },
+      "actions": 2,
+      "move": "Walk 4 (cannot fly)",
+      "reaction": "Marginal / 1",
+      "last_resorts": 1,
+      "attacks": [
+        {
+          "name": "Claws",
+          "ordinary": 12,
+          "good": 6,
+          "amazing": 3,
+          "die": "+d0",
+          "damage": "d4+2s / d4w / d4+2w",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": 1,
+        "ranged_rm": 0,
+        "armor_li": "d4",
+        "armor_hi": "d4",
+        "armor_en": "d4-2",
+        "notes": "+1 RM vs. melee attacks."
+      },
+      "skills": [
+        { "name": "Unarmed–brawl", "ordinary": 12, "good": 6, "amazing": 3 },
+        { "name": "Stamina–endurance", "ordinary": 14, "good": 7, "amazing": 3 },
+        { "name": "Stamina–resist pain", "ordinary": 14, "good": 7, "amazing": 3 }
+      ],
+      "traits": {
+        "undead_stun_clear": true,
+        "no_daze": true,
+        "immune_fatigue": true,
+        "immune_mental": false,
+        "notes": [
+          "Sesheyan variation: STR and CON 1 point lower than human zombie; cannot fly.",
+          "Stun vanishes at the start of the next combat round; never dazed.",
+          "Does not need air, food, or sleep; immune to disease, most poisons, and fatigue."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, pp. 32, 82, 85"
+    },
+    {
+      "id": "zombie_tsa",
+      "name": "Zombie (T'sa)",
+      "category": "undead",
+      "source_skill": "Animate dead",
+      "control_pool": "animate_dead",
+      "slot_cost": 1.0,
+      "dismiss_label": "Remove / Destroy",
+      "species_variant": "T'sa",
+      "abilities": { "STR": 12, "DEX": 8, "CON": 14, "INT": 3, "WIL": 3, "PER": 1 },
+      "durability": { "stun": 14, "wound": 14, "mortal": 7, "fatigue": 7 },
+      "action_check": { "marginal": 9, "ordinary": 8, "good": 4, "amazing": 2 },
+      "actions": 2,
+      "move": "Walk 4",
+      "reaction": "Marginal / 1",
+      "last_resorts": 1,
+      "attacks": [
+        {
+          "name": "Claws",
+          "ordinary": 13,
+          "good": 6,
+          "amazing": 3,
+          "die": "+d0",
+          "damage": "d4+2s / d4w / d4+2w",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": 1,
+        "ranged_rm": 0,
+        "armor_li": "d4+2",
+        "armor_hi": "d4+2",
+        "armor_en": "d4",
+        "notes": "+1 RM vs. melee attacks; T'sa hide grants +2 armor in all three categories."
+      },
+      "skills": [
+        { "name": "Unarmed–brawl", "ordinary": 13, "good": 6, "amazing": 3 },
+        { "name": "Stamina–endurance", "ordinary": 15, "good": 7, "amazing": 3 },
+        { "name": "Stamina–resist pain", "ordinary": 15, "good": 7, "amazing": 3 }
+      ],
+      "traits": {
+        "undead_stun_clear": true,
+        "no_daze": true,
+        "immune_fatigue": true,
+        "immune_mental": false,
+        "notes": [
+          "T'sa variation: +2 armor in all three categories.",
+          "Stun vanishes at the start of the next combat round; never dazed.",
+          "Does not need air, food, or sleep; immune to disease, most poisons, and fatigue."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, pp. 32, 82, 85"
+    },
+    {
+      "id": "zombie_weren",
+      "name": "Zombie (Weren)",
+      "category": "undead",
+      "source_skill": "Animate dead",
+      "control_pool": "animate_dead",
+      "slot_cost": 1.0,
+      "dismiss_label": "Remove / Destroy",
+      "species_variant": "Weren",
+      "abilities": { "STR": 13, "DEX": 8, "CON": 15, "INT": 3, "WIL": 3, "PER": 1 },
+      "durability": { "stun": 15, "wound": 15, "mortal": 8, "fatigue": 8 },
+      "action_check": { "marginal": 9, "ordinary": 8, "good": 4, "amazing": 2 },
+      "actions": 2,
+      "move": "Walk 4",
+      "reaction": "Marginal / 1",
+      "last_resorts": 1,
+      "attacks": [
+        {
+          "name": "Weren Claws",
+          "ordinary": 14,
+          "good": 7,
+          "amazing": 3,
+          "die": "+d0",
+          "damage": "d4+3s / d6+2s / d4+2w",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": 1,
+        "ranged_rm": 0,
+        "armor_li": "d4",
+        "armor_hi": "d4",
+        "armor_en": "d4-2",
+        "notes": "+1 RM vs. melee attacks."
+      },
+      "skills": [
+        { "name": "Unarmed–brawl", "ordinary": 14, "good": 7, "amazing": 3 },
+        { "name": "Stamina–endurance", "ordinary": 16, "good": 8, "amazing": 4 },
+        { "name": "Stamina–resist pain", "ordinary": 16, "good": 8, "amazing": 4 }
+      ],
+      "traits": {
+        "undead_stun_clear": true,
+        "no_daze": true,
+        "immune_fatigue": true,
+        "immune_mental": false,
+        "notes": [
+          "Weren variation: STR and CON +1 higher than human zombie; keeps normal Weren claw damage; loses camouflage.",
+          "Stun vanishes at the start of the next combat round; never dazed.",
+          "Does not need air, food, or sleep; immune to disease, most poisons, and fatigue."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, pp. 32, 82, 85"
+    },
+    {
+      "id": "zombie_dog",
+      "name": "Zombie Dog (Medium)",
+      "category": "undead",
+      "source_skill": "Animate dead",
+      "control_pool": "animate_dead",
+      "slot_cost": 0.5,
+      "dismiss_label": "Remove / Destroy",
+      "species_variant": "Medium Dog (2 per slot)",
+      "abilities": { "STR": 10, "DEX": 10, "CON": 10, "INT": 2, "WIL": 3, "PER": 1 },
+      "durability": { "stun": 10, "wound": 10, "mortal": 5, "fatigue": 5 },
+      "action_check": { "marginal": 10, "ordinary": 9, "good": 4, "amazing": 2 },
+      "actions": 2,
+      "move": "Walk 6",
+      "reaction": "Marginal / 1",
+      "last_resorts": 0,
+      "attacks": [
+        {
+          "name": "Bite",
+          "ordinary": 11,
+          "good": 5,
+          "amazing": 2,
+          "die": "+d0",
+          "damage": "d6s / d4w / d4+2w",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": 0,
+        "ranged_rm": 0,
+        "armor_li": "d4-2",
+        "armor_hi": "d4-2",
+        "armor_en": "0",
+        "notes": "GM-adjustable animal zombie baseline."
+      },
+      "skills": [
+        { "name": "Unarmed–brawl", "ordinary": 11, "good": 5, "amazing": 2 }
+      ],
+      "traits": {
+        "undead_stun_clear": true,
+        "no_daze": true,
+        "immune_fatigue": true,
+        "immune_mental": false,
+        "notes": [
+          "Brain-mass slot: 0.5 (2 medium dogs per Animate Dead slot; Beyond Science p. 32).",
+          "Exact animal zombie statistics are left to GM discretion; stun vanishes each round and never dazed."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, p. 32 (brain-mass scaling; GM-adjustable stats)"
+    },
+    {
+      "id": "zombie_cat_monkey",
+      "name": "Zombie Cat / Monkey",
+      "category": "undead",
+      "source_skill": "Animate dead",
+      "control_pool": "animate_dead",
+      "slot_cost": 0.3333,
+      "dismiss_label": "Remove / Destroy",
+      "species_variant": "Cat / Monkey (3 per slot)",
+      "abilities": { "STR": 4, "DEX": 10, "CON": 6, "INT": 2, "WIL": 3, "PER": 1 },
+      "durability": { "stun": 6, "wound": 6, "mortal": 3, "fatigue": 3 },
+      "action_check": { "marginal": 10, "ordinary": 9, "good": 4, "amazing": 2 },
+      "actions": 1,
+      "move": "Walk 4",
+      "reaction": "Marginal / 1",
+      "last_resorts": 0,
+      "attacks": [
+        {
+          "name": "Bite / Claws",
+          "ordinary": 6,
+          "good": 3,
+          "amazing": 1,
+          "die": "+d0",
+          "damage": "d4-1s / d4s / d4-1w",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": -1,
+        "ranged_rm": 1,
+        "armor_li": "0",
+        "armor_hi": "0",
+        "armor_en": "0",
+        "notes": "Small target (+1 ranged RM); GM-adjustable animal zombie baseline."
+      },
+      "skills": [
+        { "name": "Unarmed–brawl", "ordinary": 6, "good": 3, "amazing": 1 }
+      ],
+      "traits": {
+        "undead_stun_clear": true,
+        "no_daze": true,
+        "immune_fatigue": true,
+        "immune_mental": false,
+        "notes": [
+          "Brain-mass slot: 1/3 (3 cats or monkeys per Animate Dead slot; Beyond Science p. 32).",
+          "Exact animal zombie statistics are left to GM discretion; stun vanishes each round and never dazed."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, p. 32 (brain-mass scaling; GM-adjustable stats)"
+    },
+    {
+      "id": "zombie_rat",
+      "name": "Zombie Rat",
+      "category": "undead",
+      "source_skill": "Animate dead",
+      "control_pool": "animate_dead",
+      "slot_cost": 0.05,
+      "dismiss_label": "Remove / Destroy",
+      "species_variant": "Rat (20 per slot)",
+      "abilities": { "STR": 2, "DEX": 10, "CON": 4, "INT": 1, "WIL": 3, "PER": 1 },
+      "durability": { "stun": 4, "wound": 4, "mortal": 2, "fatigue": 2 },
+      "action_check": { "marginal": 10, "ordinary": 9, "good": 4, "amazing": 2 },
+      "actions": 1,
+      "move": "Walk 2",
+      "reaction": "Marginal / 1",
+      "last_resorts": 0,
+      "attacks": [
+        {
+          "name": "Bite",
+          "ordinary": 4,
+          "good": 2,
+          "amazing": 1,
+          "die": "+d0",
+          "damage": "d4-2s / d4-1s / d4s",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": -2,
+        "ranged_rm": 1,
+        "armor_li": "0",
+        "armor_hi": "0",
+        "armor_en": "0",
+        "notes": "Tiny target (+1 ranged RM); GM-adjustable animal zombie baseline."
+      },
+      "skills": [
+        { "name": "Stealth–hide", "ordinary": 13, "good": 6, "amazing": 3 }
+      ],
+      "traits": {
+        "undead_stun_clear": true,
+        "no_daze": true,
+        "immune_fatigue": true,
+        "immune_mental": false,
+        "notes": [
+          "Brain-mass slot: 0.05 (20 rats per Animate Dead slot; Beyond Science p. 32).",
+          "Exact animal zombie statistics are left to GM discretion; stun vanishes each round and never dazed."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, p. 32 (brain-mass scaling; GM-adjustable stats)"
+    },
+    {
+      "id": "earth_elemental",
+      "name": "Earth Elemental",
+      "category": "druidism",
+      "source_skill": "Child of the earth mother",
+      "control_pool": "",
+      "slot_cost": 0.0,
+      "dismiss_label": "Dismiss / Remove",
+      "species_variant": "Animated Stone",
+      "abilities": { "STR": 15, "DEX": 6, "CON": 16, "INT": 4, "WIL": 8, "PER": 1 },
+      "durability": { "stun": 16, "wound": 16, "mortal": 8, "fatigue": 8 },
+      "action_check": { "marginal": 10, "ordinary": 9, "good": 4, "amazing": 2 },
+      "actions": 2,
+      "move": "Walk 4",
+      "reaction": "Marginal / 1",
+      "last_resorts": 0,
+      "attacks": [
+        {
+          "name": "Pummel",
+          "ordinary": 18,
+          "good": 9,
+          "amazing": 4,
+          "die": "+d0",
+          "damage": "d6+3s / d6+5s / d4+3w",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": 3,
+        "ranged_rm": -1,
+        "armor_li": "d6+2",
+        "armor_hi": "d4+2",
+        "armor_en": "d4",
+        "notes": "+3 melee RM, -1 ranged RM; immune to mental effects."
+      },
+      "skills": [
+        { "name": "Unarmed–brawl", "ordinary": 18, "good": 9, "amazing": 4 },
+        { "name": "Stealth–hide", "ordinary": 9, "good": 4, "amazing": 2 },
+        { "name": "Movement–trailblazing", "ordinary": 16, "good": 8, "amazing": 4 },
+        { "name": "Stamina–endurance", "ordinary": 17, "good": 8, "amazing": 4 }
+      ],
+      "traits": {
+        "undead_stun_clear": false,
+        "no_daze": false,
+        "immune_fatigue": true,
+        "immune_mental": true,
+        "notes": [
+          "Nonliving animated stone (~1.5m tall): feels no pain and unquestioningly obeys the druid.",
+          "Immune to mental effects (encounter skills, Telepathy, ESP–empathy, mind-targeting FX).",
+          "Can assume its untransformed rock shape indefinitely; crumbles when destroyed or spell ends."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, pp. 40–41, 77–78"
+    },
+    {
+      "id": "animal_dog_wolf",
+      "name": "Dog / Wolf (45–175 kg)",
+      "category": "druidism",
+      "source_skill": "Kinship of beasts",
+      "control_pool": "",
+      "slot_cost": 0.0,
+      "dismiss_label": "Dismiss / Remove",
+      "species_variant": "Medium–Large Canine (45–175 kg)",
+      "abilities": { "STR": 11, "DEX": 12, "CON": 12, "INT": 4, "WIL": 8, "PER": 4 },
+      "durability": { "stun": 12, "wound": 12, "mortal": 6, "fatigue": 6 },
+      "action_check": { "marginal": 12, "ordinary": 11, "good": 5, "amazing": 2 },
+      "actions": 2,
+      "move": "Sprint 56, Run 36, Walk 10",
+      "reaction": "Ordinary / 2",
+      "last_resorts": 0,
+      "attacks": [
+        {
+          "name": "Bite",
+          "ordinary": 13,
+          "good": 6,
+          "amazing": 3,
+          "die": "+d0",
+          "damage": "d6+1s / d4+1w / d4+3w",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": 0,
+        "ranged_rm": 0,
+        "armor_li": "d4-2",
+        "armor_hi": "0",
+        "armor_en": "0",
+        "notes": "Keen scent & hearing; well-disposed toward druid but not compelled to risk its life."
+      },
+      "skills": [
+        { "name": "Awareness–perception", "ordinary": 12, "good": 6, "amazing": 3 },
+        { "name": "Survival–tracking", "ordinary": 13, "good": 6, "amazing": 3 },
+        { "name": "Unarmed–brawl", "ordinary": 13, "good": 6, "amazing": 3 }
+      ],
+      "traits": {
+        "undead_stun_clear": false,
+        "no_daze": false,
+        "immune_fatigue": false,
+        "immune_mental": false,
+        "notes": [
+          "Kinship of Beasts tier: 45–175 kg (1 at base, 2 at Rank 4, 4 at Rank 8). Arrives in d4+1 min.",
+          "Animal INT/PER; well-disposed but not compelled to obey against instinct."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, pp. 40–41, 80–81 (wolf reference)"
+    },
+    {
+      "id": "animal_boar_pig",
+      "name": "Wild Boar / Pig (45–175 kg)",
+      "category": "druidism",
+      "source_skill": "Kinship of beasts",
+      "control_pool": "",
+      "slot_cost": 0.0,
+      "dismiss_label": "Dismiss / Remove",
+      "species_variant": "Swine (45–175 kg)",
+      "abilities": { "STR": 12, "DEX": 9, "CON": 13, "INT": 4, "WIL": 9, "PER": 4 },
+      "durability": { "stun": 13, "wound": 13, "mortal": 7, "fatigue": 7 },
+      "action_check": { "marginal": 10, "ordinary": 9, "good": 4, "amazing": 2 },
+      "actions": 2,
+      "move": "Sprint 32, Run 20, Walk 6",
+      "reaction": "Marginal / 1",
+      "last_resorts": 0,
+      "attacks": [
+        {
+          "name": "Tusk Gore / Bite",
+          "ordinary": 13,
+          "good": 6,
+          "amazing": 3,
+          "die": "+d0",
+          "damage": "d6+1s / d4+1w / d6+1w",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": 0,
+        "ranged_rm": 0,
+        "armor_li": "d4-1",
+        "armor_hi": "d4-2",
+        "armor_en": "0",
+        "notes": "Tough hide; GM-adjustable baseline."
+      },
+      "skills": [
+        { "name": "Awareness–perception", "ordinary": 11, "good": 5, "amazing": 2 },
+        { "name": "Stamina–endurance", "ordinary": 14, "good": 7, "amazing": 3 },
+        { "name": "Unarmed–brawl", "ordinary": 13, "good": 6, "amazing": 3 }
+      ],
+      "traits": {
+        "undead_stun_clear": false,
+        "no_daze": false,
+        "immune_fatigue": false,
+        "immune_mental": false,
+        "notes": [
+          "Kinship of Beasts tier: 45–175 kg (1 at base, 2 at Rank 4, 4 at Rank 8). Arrives in d4+1 min.",
+          "Animal INT/PER; well-disposed toward druid but not compelled to obey against instinct."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, pp. 40–41 (Kinship of Beasts; GM-adjustable stats)"
+    },
+    {
+      "id": "animal_bear",
+      "name": "Bear (up to 900 kg, Rank 4+)",
+      "category": "druidism",
+      "source_skill": "Kinship of beasts",
+      "control_pool": "",
+      "slot_cost": 0.0,
+      "dismiss_label": "Dismiss / Remove",
+      "species_variant": "Large Predator (up to 900 kg)",
+      "abilities": { "STR": 16, "DEX": 10, "CON": 16, "INT": 4, "WIL": 10, "PER": 4 },
+      "durability": { "stun": 16, "wound": 16, "mortal": 8, "fatigue": 8 },
+      "action_check": { "marginal": 11, "ordinary": 10, "good": 5, "amazing": 2 },
+      "actions": 2,
+      "move": "Sprint 40, Run 24, Walk 8",
+      "reaction": "Ordinary / 2",
+      "last_resorts": 0,
+      "attacks": [
+        {
+          "name": "Claws / Bite",
+          "ordinary": 17,
+          "good": 8,
+          "amazing": 4,
+          "die": "+d0",
+          "damage": "d6+2s / d6+1w / d4+2m",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": 1,
+        "ranged_rm": -1,
+        "armor_li": "d4",
+        "armor_hi": "d4-1",
+        "armor_en": "0",
+        "notes": "Thick fur & hide; GM-adjustable baseline."
+      },
+      "skills": [
+        { "name": "Awareness–perception", "ordinary": 12, "good": 6, "amazing": 3 },
+        { "name": "Stamina–endurance", "ordinary": 17, "good": 8, "amazing": 4 },
+        { "name": "Unarmed–brawl", "ordinary": 17, "good": 8, "amazing": 4 }
+      ],
+      "traits": {
+        "undead_stun_clear": false,
+        "no_daze": false,
+        "immune_fatigue": false,
+        "immune_mental": false,
+        "notes": [
+          "Kinship of Beasts Rank 4+: single animal up to 900 kg (2 at Rank 8). Arrives in d4+1 min.",
+          "Animal INT/PER; well-disposed toward druid but not compelled to obey against instinct."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, pp. 40–41 (Kinship of Beasts; GM-adjustable stats)"
+    },
+    {
+      "id": "animal_cat",
+      "name": "Cat (25–45 kg / Small)",
+      "category": "druidism",
+      "source_skill": "Kinship of beasts",
+      "control_pool": "",
+      "slot_cost": 0.0,
+      "dismiss_label": "Dismiss / Remove",
+      "species_variant": "Feline",
+      "abilities": { "STR": 2, "DEX": 10, "CON": 4, "INT": 4, "WIL": 6, "PER": 4 },
+      "durability": { "stun": 4, "wound": 4, "mortal": 2, "fatigue": 2 },
+      "action_check": { "marginal": 10, "ordinary": 9, "good": 4, "amazing": 2 },
+      "actions": 1,
+      "move": "Sprint 12, Run 8, Walk 2",
+      "reaction": "Ordinary / 2",
+      "last_resorts": 0,
+      "attacks": [
+        {
+          "name": "Bite / Claws",
+          "ordinary": 4,
+          "good": 2,
+          "amazing": 1,
+          "die": "+d0",
+          "damage": "d4-2s / d4-1s / d4s",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": -2,
+        "ranged_rm": 1,
+        "armor_li": "0",
+        "armor_hi": "0",
+        "armor_en": "0",
+        "notes": "-2 melee RM, +1 ranged RM."
+      },
+      "skills": [
+        { "name": "Athletics–climb", "ordinary": 4, "good": 2, "amazing": 1 },
+        { "name": "Acrobatics–fall", "ordinary": 13, "good": 6, "amazing": 3 },
+        { "name": "Stealth–shadow", "ordinary": 13, "good": 6, "amazing": 3 },
+        { "name": "Stealth–sneak", "ordinary": 13, "good": 6, "amazing": 3 },
+        { "name": "Awareness–perception", "ordinary": 12, "good": 6, "amazing": 3 }
+      ],
+      "traits": {
+        "undead_stun_clear": false,
+        "no_daze": false,
+        "immune_fatigue": false,
+        "immune_mental": false,
+        "notes": [
+          "Kinship of Beasts tier: up to 3 creatures (25–45 kg) at base, 6 at Rank 4, 12 at Rank 8.",
+          "Animal INT/PER; nimble scout and climber."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, pp. 40–41, 86"
+    },
+    {
+      "id": "animal_rat",
+      "name": "Rat (< 10 kg)",
+      "category": "druidism",
+      "source_skill": "Kinship of beasts",
+      "control_pool": "",
+      "slot_cost": 0.0,
+      "dismiss_label": "Dismiss / Remove",
+      "species_variant": "Rodent (< 10 kg)",
+      "abilities": { "STR": 2, "DEX": 10, "CON": 4, "INT": 4, "WIL": 6, "PER": 4 },
+      "durability": { "stun": 4, "wound": 4, "mortal": 2, "fatigue": 2 },
+      "action_check": { "marginal": 10, "ordinary": 9, "good": 4, "amazing": 2 },
+      "actions": 1,
+      "move": "Sprint 12, Run 8, Walk 2",
+      "reaction": "Ordinary / 2",
+      "last_resorts": 0,
+      "attacks": [
+        {
+          "name": "Bite",
+          "ordinary": 4,
+          "good": 2,
+          "amazing": 1,
+          "die": "+d0",
+          "damage": "d4-2s / d4-1s / d4s",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": -2,
+        "ranged_rm": 1,
+        "armor_li": "0",
+        "armor_hi": "0",
+        "armor_en": "0",
+        "notes": "-2 melee RM, +1 ranged RM."
+      },
+      "skills": [
+        { "name": "Stealth–hide", "ordinary": 13, "good": 6, "amazing": 3 },
+        { "name": "Stealth–sneak", "ordinary": 11, "good": 5, "amazing": 2 },
+        { "name": "Awareness–perception", "ordinary": 12, "good": 6, "amazing": 3 }
+      ],
+      "traits": {
+        "undead_stun_clear": false,
+        "no_daze": false,
+        "immune_fatigue": false,
+        "immune_mental": false,
+        "notes": [
+          "Kinship of Beasts tier: up to 10 creatures under 10 kg at base, 20 at Rank 4, 40 at Rank 8.",
+          "Animal INT/PER."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, pp. 40–41, 86"
+    },
+    {
+      "id": "familiar_cat",
+      "name": "Familiar (Cat)",
+      "category": "familiar",
+      "source_skill": "Familiar",
+      "control_pool": "",
+      "slot_cost": 0.0,
+      "dismiss_label": "Dismiss / Remove",
+      "species_variant": "Cat Familiar",
+      "abilities": { "STR": 2, "DEX": 10, "CON": 4, "INT": 4, "WIL": 10, "PER": 4 },
+      "durability": { "stun": 4, "wound": 4, "mortal": 2, "fatigue": 2 },
+      "action_check": { "marginal": 10, "ordinary": 9, "good": 4, "amazing": 2 },
+      "actions": 1,
+      "move": "Sprint 12, Run 8, Walk 2",
+      "reaction": "Ordinary / 2",
+      "last_resorts": 1,
+      "fx_energy": 1,
+      "attacks": [
+        {
+          "name": "Bite / Claw",
+          "ordinary": 4,
+          "good": 2,
+          "amazing": 1,
+          "die": "+d0",
+          "damage": "d4-2s / d4-1s / d4s",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": -2,
+        "ranged_rm": 1,
+        "armor_li": "0",
+        "armor_hi": "0",
+        "armor_en": "0",
+        "notes": "-2 melee RM, +1 ranged RM."
+      },
+      "skills": [
+        { "name": "Unarmed–brawl", "ordinary": 4, "good": 2, "amazing": 1 },
+        { "name": "Athletics–climb", "ordinary": 4, "good": 2, "amazing": 1 },
+        { "name": "Acrobatics–fall", "ordinary": 13, "good": 6, "amazing": 3 },
+        { "name": "Stealth–shadow", "ordinary": 13, "good": 6, "amazing": 3 },
+        { "name": "Stealth–sneak", "ordinary": 13, "good": 6, "amazing": 3 },
+        { "name": "Awareness–perception", "ordinary": 12, "good": 6, "amazing": 3 },
+        { "name": "Resolve–mental", "ordinary": 11, "good": 5, "amazing": 2 }
+      ],
+      "traits": {
+        "undead_stun_clear": false,
+        "no_daze": false,
+        "immune_fatigue": false,
+        "immune_mental": false,
+        "notes": [
+          "Smarter than a normal animal (INT 4 / Animal 12, WIL 10); carries 1 FX energy point.",
+          "Cat species skills: Athletics–climb 2, Acrobatics–fall 3, Stealth–shadow 3, Stealth–sneak 3."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, p. 86"
+    },
+    {
+      "id": "familiar_rat",
+      "name": "Familiar (Rat)",
+      "category": "familiar",
+      "source_skill": "Familiar",
+      "control_pool": "",
+      "slot_cost": 0.0,
+      "dismiss_label": "Dismiss / Remove",
+      "species_variant": "Rat Familiar",
+      "abilities": { "STR": 2, "DEX": 10, "CON": 4, "INT": 4, "WIL": 10, "PER": 4 },
+      "durability": { "stun": 4, "wound": 4, "mortal": 2, "fatigue": 2 },
+      "action_check": { "marginal": 10, "ordinary": 9, "good": 4, "amazing": 2 },
+      "actions": 1,
+      "move": "Sprint 12, Run 8, Walk 2",
+      "reaction": "Ordinary / 2",
+      "last_resorts": 1,
+      "fx_energy": 1,
+      "attacks": [
+        {
+          "name": "Bite / Claw",
+          "ordinary": 4,
+          "good": 2,
+          "amazing": 1,
+          "die": "+d0",
+          "damage": "d4-2s / d4-1s / d4s",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": -2,
+        "ranged_rm": 1,
+        "armor_li": "0",
+        "armor_hi": "0",
+        "armor_en": "0",
+        "notes": "-2 melee RM, +1 ranged RM."
+      },
+      "skills": [
+        { "name": "Unarmed–brawl", "ordinary": 4, "good": 2, "amazing": 1 },
+        { "name": "Stealth–hide", "ordinary": 13, "good": 6, "amazing": 3 },
+        { "name": "Stealth–sneak", "ordinary": 11, "good": 5, "amazing": 2 },
+        { "name": "Awareness–perception", "ordinary": 12, "good": 6, "amazing": 3 },
+        { "name": "Resolve–mental", "ordinary": 11, "good": 5, "amazing": 2 }
+      ],
+      "traits": {
+        "undead_stun_clear": false,
+        "no_daze": false,
+        "immune_fatigue": false,
+        "immune_mental": false,
+        "notes": [
+          "Smarter than a normal animal (INT 4 / Animal 12, WIL 10); carries 1 FX energy point.",
+          "Rat species skills: Stealth–hide 3, Stealth–sneak 1."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, p. 86"
+    },
+    {
+      "id": "familiar_bat",
+      "name": "Familiar (Bat)",
+      "category": "familiar",
+      "source_skill": "Familiar",
+      "control_pool": "",
+      "slot_cost": 0.0,
+      "dismiss_label": "Dismiss / Remove",
+      "species_variant": "Bat Familiar",
+      "abilities": { "STR": 2, "DEX": 10, "CON": 4, "INT": 4, "WIL": 10, "PER": 4 },
+      "durability": { "stun": 4, "wound": 4, "mortal": 2, "fatigue": 2 },
+      "action_check": { "marginal": 10, "ordinary": 9, "good": 4, "amazing": 2 },
+      "actions": 1,
+      "move": "Fly 12, Walk 2",
+      "reaction": "Ordinary / 2",
+      "last_resorts": 1,
+      "fx_energy": 1,
+      "attacks": [
+        {
+          "name": "Bite",
+          "ordinary": 4,
+          "good": 2,
+          "amazing": 1,
+          "die": "+d0",
+          "damage": "d4-2s / d4-1s / d4s",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": -2,
+        "ranged_rm": 1,
+        "armor_li": "0",
+        "armor_hi": "0",
+        "armor_en": "0",
+        "notes": "-2 melee RM, +1 ranged RM."
+      },
+      "skills": [
+        { "name": "Unarmed–brawl", "ordinary": 4, "good": 2, "amazing": 1 },
+        { "name": "Stealth", "ordinary": 10, "good": 5, "amazing": 2 },
+        { "name": "Awareness–perception", "ordinary": 12, "good": 6, "amazing": 3 },
+        { "name": "Resolve–mental", "ordinary": 11, "good": 5, "amazing": 2 }
+      ],
+      "traits": {
+        "undead_stun_clear": false,
+        "no_daze": false,
+        "immune_fatigue": false,
+        "immune_mental": false,
+        "notes": [
+          "Smarter than a normal animal (INT 4 / Animal 12, WIL 10); carries 1 FX energy point."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, p. 86"
+    },
+    {
+      "id": "familiar_snake",
+      "name": "Familiar (Snake)",
+      "category": "familiar",
+      "source_skill": "Familiar",
+      "control_pool": "",
+      "slot_cost": 0.0,
+      "dismiss_label": "Dismiss / Remove",
+      "species_variant": "Snake Familiar",
+      "abilities": { "STR": 2, "DEX": 10, "CON": 4, "INT": 4, "WIL": 10, "PER": 4 },
+      "durability": { "stun": 4, "wound": 4, "mortal": 2, "fatigue": 2 },
+      "action_check": { "marginal": 10, "ordinary": 9, "good": 4, "amazing": 2 },
+      "actions": 1,
+      "move": "Sprint 12, Run 8, Walk 2",
+      "reaction": "Ordinary / 2",
+      "last_resorts": 1,
+      "fx_energy": 1,
+      "attacks": [
+        {
+          "name": "Bite",
+          "ordinary": 4,
+          "good": 2,
+          "amazing": 1,
+          "die": "+d0",
+          "damage": "d4-2s / d4-1s / d4s",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": -2,
+        "ranged_rm": 1,
+        "armor_li": "0",
+        "armor_hi": "0",
+        "armor_en": "0",
+        "notes": "-2 melee RM, +1 ranged RM."
+      },
+      "skills": [
+        { "name": "Unarmed–brawl", "ordinary": 4, "good": 2, "amazing": 1 },
+        { "name": "Stealth", "ordinary": 10, "good": 5, "amazing": 2 },
+        { "name": "Awareness–perception", "ordinary": 12, "good": 6, "amazing": 3 },
+        { "name": "Resolve–mental", "ordinary": 11, "good": 5, "amazing": 2 }
+      ],
+      "traits": {
+        "undead_stun_clear": false,
+        "no_daze": false,
+        "immune_fatigue": false,
+        "immune_mental": false,
+        "notes": [
+          "Smarter than a normal animal (INT 4 / Animal 12, WIL 10); carries 1 FX energy point."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, p. 86"
+    },
+    {
+      "id": "familiar_toad",
+      "name": "Familiar (Toad)",
+      "category": "familiar",
+      "source_skill": "Familiar",
+      "control_pool": "",
+      "slot_cost": 0.0,
+      "dismiss_label": "Dismiss / Remove",
+      "species_variant": "Toad Familiar",
+      "abilities": { "STR": 2, "DEX": 10, "CON": 4, "INT": 4, "WIL": 10, "PER": 4 },
+      "durability": { "stun": 4, "wound": 4, "mortal": 2, "fatigue": 2 },
+      "action_check": { "marginal": 10, "ordinary": 9, "good": 4, "amazing": 2 },
+      "actions": 1,
+      "move": "Sprint 12, Run 8, Walk 2",
+      "reaction": "Ordinary / 2",
+      "last_resorts": 1,
+      "fx_energy": 1,
+      "attacks": [
+        {
+          "name": "Bite",
+          "ordinary": 4,
+          "good": 2,
+          "amazing": 1,
+          "die": "+d0",
+          "damage": "d4-2s / d4-1s / d4s",
+          "type": "LI/O",
+          "range": "Melee"
+        }
+      ],
+      "defenses": {
+        "melee_rm": -2,
+        "ranged_rm": 1,
+        "armor_li": "0",
+        "armor_hi": "0",
+        "armor_en": "0",
+        "notes": "-2 melee RM, +1 ranged RM."
+      },
+      "skills": [
+        { "name": "Unarmed–brawl", "ordinary": 4, "good": 2, "amazing": 1 },
+        { "name": "Stealth", "ordinary": 10, "good": 5, "amazing": 2 },
+        { "name": "Awareness–perception", "ordinary": 12, "good": 6, "amazing": 3 },
+        { "name": "Resolve–mental", "ordinary": 11, "good": 5, "amazing": 2 }
+      ],
+      "traits": {
+        "undead_stun_clear": false,
+        "no_daze": false,
+        "immune_fatigue": false,
+        "immune_mental": false,
+        "notes": [
+          "Smarter than a normal animal (INT 4 / Animal 12, WIL 10); carries 1 FX energy point."
+        ]
+      },
+      "source": "Beyond Science: A Guide to FX, p. 86"
+    }
+  ]
+}

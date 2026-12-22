@@ -20,7 +20,7 @@ static func build_perks_flaws(container: Container, ctx: SheetContext) -> void:
 
 	var box := Widgets.section(container, "Perks and Flaws", palette)
 	for perk in perks:
-		_build_option_entry(box, perk, "cost", "SP", palette)
+		_build_option_entry(box, perk, "cost", "SP", palette, rules, raw)
 	for flaw in flaws:
 		_build_option_entry(box, flaw, "bonus", "SP granted", palette)
 
@@ -30,9 +30,28 @@ static func _build_option_entry(
 	entry: Dictionary,
 	value_key: String,
 	unit: String,
-	palette: ThemePalette
+	palette: ThemePalette,
+	rules: AlternityRules = null,
+	raw: Dictionary = {}
 ) -> void:
 	var label := String(entry.get("name", ""))
+	if rules != null and not raw.is_empty():
+		var entry_id := String(entry.get("id", ""))
+		if entry_id == "heightened_ability":
+			var target_stat := rules.heightened_ability_target(raw)
+			if not target_stat.is_empty():
+				label += " (%s)" % target_stat
+		elif entry_id == "fx_mastery":
+			var target_fx := rules.fx_mastery_target(raw)
+			label += " (%s, -1 step)" % target_fx if not target_fx.is_empty() else " (not chosen)"
+		elif entry_id == "fx_awareness":
+			var aware_type := rules.fx_awareness_target(raw)
+			if not aware_type.is_empty():
+				label += " (%s)" % aware_type
+		elif entry_id == "fx_resistance":
+			var resist_type := rules.fx_resistance_target(raw)
+			if not resist_type.is_empty():
+				label += " (%s)" % resist_type
 	if bool(entry.get("gm_given", false)):
 		label += "  (GM)"
 	Widgets.metric(

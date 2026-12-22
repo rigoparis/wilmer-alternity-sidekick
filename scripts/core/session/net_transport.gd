@@ -129,6 +129,16 @@ signal check_ruled(check: Dictionary)
 ## A player deliberately declined a durable GM-called check.
 signal check_dismissed(player_id: String, check_id: String)
 
+## A player requested a manual durability change while at the table.
+## Host side only.
+@warning_ignore("unused_signal")
+signal durability_change_requested(player_id: String, request: Dictionary)
+
+## The GM answered a player's durability change request (e.g. rejected it).
+## Client side only.
+@warning_ignore("unused_signal")
+signal durability_change_ruled(ruling: Dictionary)
+
 ## The authoritative unresolved work included in a reconnect welcome.
 signal pending_work_received(checks: Array, attacks: Array)
 

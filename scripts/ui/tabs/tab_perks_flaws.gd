@@ -84,8 +84,16 @@ func _build_list(container: Container, kind: String) -> void:
 	for entry in selected:
 		_build_selected_row(box, entry, kind)
 		# A perk that asks the player a question renders it beneath its row.
-		if is_perk and String(entry.get("id", "")) == "heightened_ability":
-			_build_heightened_ability_picker(box)
+		if is_perk:
+			var perk_id := String(entry.get("id", ""))
+			if perk_id == "heightened_ability":
+				_build_heightened_ability_picker(box)
+			elif perk_id == "fx_mastery":
+				_build_fx_mastery_picker(box)
+			elif perk_id == "fx_awareness":
+				_build_fx_type_picker(box, "fx_awareness", "FX type detected by FX Awareness")
+			elif perk_id == "fx_resistance":
+				_build_fx_type_picker(box, "fx_resistance", "FX type resisted by FX Resistance (+2 RM)")
 
 	var add := Button.new()
 	add.text = "Add %s" % ("Perk" if is_perk else "Flaw")
@@ -133,6 +141,173 @@ func _build_heightened_ability_picker(parent: Container) -> void:
 			"Choose one, or the perk grants nothing.",
 			palette, Widgets.FONT_CAPTION
 		)
+
+
+## Which FX specialty skill FX Mastery grants its -1 step bonus to.
+func _build_fx_mastery_picker(parent: Container) -> void:
+	var rules: AlternityRules = ctx.rules
+	var palette := ctx.palette
+	var raw := ctx.doc.raw()
+	var current := rules.fx_mastery_target(raw)
+
+	var label := Label.new()
+	label.text = "FX specialty mastered (-1 step bonus)"
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.custom_minimum_size = Vector2(1, 0)
+	label.add_theme_color_override("font_color", palette.muted)
+	label.add_theme_font_size_override("font_size", Widgets.FONT_CAPTION)
+	parent.add_child(label)
+
+	var row := HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("separation", Widgets.GAP_ROW)
+	parent.add_child(row)
+
+	var chosen_lbl := Label.new()
+	chosen_lbl.name = "FxMasteryTargetLabel"
+	chosen_lbl.text = current if not current.is_empty() else "Not chosen yet"
+	chosen_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	chosen_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	chosen_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	chosen_lbl.custom_minimum_size = Vector2(1, 0)
+	chosen_lbl.add_theme_color_override("font_color", palette.accent if not current.is_empty() else palette.muted)
+	chosen_lbl.add_theme_font_size_override("font_size", Widgets.FONT_DETAIL)
+	row.add_child(chosen_lbl)
+
+	var choose_btn := Button.new()
+	choose_btn.name = "ChooseFxMasterySkillButton"
+	choose_btn.text = "Change..." if not current.is_empty() else "Choose skill..."
+	choose_btn.custom_minimum_size = Vector2(116, 38)
+	choose_btn.clip_text = true
+	choose_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	choose_btn.add_theme_stylebox_override("normal", Widgets.flat_style(palette.surface_soft, palette.accent, 6))
+	choose_btn.pressed.connect(_choose_fx_mastery_skill)
+	row.add_child(choose_btn)
+
+	if current.is_empty():
+		Widgets.muted_text(
+			parent,
+			"Choose an FX specialty skill, or FX Mastery grants no bonus.",
+			palette, Widgets.FONT_CAPTION
+		)
+
+
+func _build_fx_type_picker(parent: Container, perk_id: String, prompt: String) -> void:
+	var doc := ctx.doc
+	var rules: AlternityRules = ctx.rules
+	var palette := ctx.palette
+	var current: String = (
+		rules.fx_awareness_target(doc.raw())
+		if perk_id == "fx_awareness"
+		else rules.fx_resistance_target(doc.raw())
+	)
+
+	var label := Label.new()
+	label.text = prompt
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.custom_minimum_size = Vector2(1, 0)
+	label.add_theme_color_override("font_color", palette.muted)
+	label.add_theme_font_size_override("font_size", Widgets.FONT_CAPTION)
+	parent.add_child(label)
+
+	var picker := OptionButton.new()
+	picker.name = "FxTypePicker_" + perk_id
+	picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	picker.custom_minimum_size = Vector2(0, 42)
+	picker.add_item("Not chosen yet", 0)
+	var selected_index := 0
+	for index in AlternityRules.FX_TYPES.size():
+		var fx_type := String(AlternityRules.FX_TYPES[index])
+		picker.add_item(fx_type, index + 1)
+		if fx_type == current:
+			selected_index = index + 1
+	picker.select(selected_index)
+	picker.item_selected.connect(func(index: int):
+		var chosen := "" if index <= 0 else String(AlternityRules.FX_TYPES[index - 1])
+		doc.apply([CharacterDoc.PERKS_FLAWS, CharacterDoc.FX], func(c):
+			if perk_id == "fx_awareness":
+				rules.set_fx_awareness_target(c, chosen)
+			else:
+				rules.set_fx_resistance_target(c, chosen))
+		save_requested.emit())
+	parent.add_child(picker)
+
+	if current.is_empty():
+		Widgets.muted_text(
+			parent,
+			"Choose one, or the perk has no chosen FX type.",
+			palette, Widgets.FONT_CAPTION
+		)
+
+
+func _fx_mastery_catalog_entries() -> Array:
+	var rules: AlternityRules = ctx.rules
+	var raw := ctx.doc.raw()
+	var selected_entries: Array = []
+	var other_entries: Array = []
+	var seen: Dictionary = {}
+
+	# Offer the hero's currently selected FX specialty skills first so choosing
+	# one of their own powers takes a single tap.
+	for item in rules.fx.selected_fx_skills(raw):
+		if String(item.get("type", "")) != "specialty":
+			continue
+		var skill_name := String(item.get("name", ""))
+		if skill_name.is_empty() or seen.has(skill_name):
+			continue
+		seen[skill_name] = true
+		var broad_name := String(item.get("broad_skill", ""))
+		var rank := AlternityNum.as_int(item.get("rank", 1), 1)
+		selected_entries.append({
+			"id": skill_name,
+			"name": skill_name,
+			"summary": "%s  •  Selected on hero (Rank %d)" % [broad_name, rank],
+			"source": String(item.get("source", "")),
+			"meta": "Rank %d" % rank,
+		})
+
+	for broad in rules.fx.get_broad_skills_for_character(raw):
+		var broad_name := String(broad.get("name", ""))
+		for spec in rules.fx.get_specialty_skills_for_broad_and_character(broad_name, raw):
+			var skill_name := String(spec.get("name", ""))
+			if skill_name.is_empty() or seen.has(skill_name):
+				continue
+			seen[skill_name] = true
+			other_entries.append({
+				"id": skill_name,
+				"name": skill_name,
+				"summary": "%s  •  %s" % [broad_name, String(spec.get("category", ""))],
+				"source": String(spec.get("source", "")),
+				"meta": String(spec.get("ability", "")),
+			})
+
+	other_entries.sort_custom(func(a, b): return String(a.get("name", "")) < String(b.get("name", "")))
+	var entries: Array = []
+	entries.append_array(selected_entries)
+	entries.append_array(other_entries)
+	return entries
+
+
+func _choose_fx_mastery_skill() -> void:
+	if ctx == null or ctx.router == null or ctx.doc == null or ctx.rules == null:
+		return
+	var chosen = await ctx.router.push(CATALOG_ROUTE, {
+		"palette": ctx.palette,
+		"title": "FX Mastery: Choose FX Specialty",
+		"entries": _fx_mastery_catalog_entries(),
+		"single_select": true,
+		"budget_fn": func(_ids: Array) -> String:
+			return "Pick one FX specialty skill to receive a -1 step bonus.",
+	})
+	if not is_instance_valid(self) or ctx == null or ctx.doc == null:
+		return
+	if typeof(chosen) != TYPE_ARRAY or chosen.is_empty():
+		return
+	var picked_name := String(chosen[0])
+	var rules: AlternityRules = ctx.rules
+	ctx.doc.apply([CharacterDoc.PERKS_FLAWS, CharacterDoc.FX], func(c):
+		rules.set_fx_mastery_target(c, picked_name))
+	save_requested.emit()
 
 
 func _build_selected_row(parent: Container, entry: Dictionary, kind: String) -> void:
@@ -218,7 +393,8 @@ func _open_catalog(kind: String) -> void:
 		return
 
 	var rules: AlternityRules = ctx.rules
-	ctx.doc.apply([CharacterDoc.PERKS_FLAWS], func(c):
+	var added_fx_mastery := false
+	ctx.doc.apply([CharacterDoc.PERKS_FLAWS, CharacterDoc.FX], func(c):
 		for entry_id in chosen:
 			var parts := String(entry_id).split(TIER_SEPARATOR)
 			var id := parts[0]
@@ -227,9 +403,13 @@ func _open_catalog(kind: String) -> void:
 				value = AlternityNum.as_int(parts[1])
 			if is_perk:
 				rules.set_perk_selected(c, id, value)
+				if id == "fx_mastery":
+					added_fx_mastery = true
 			else:
 				rules.set_flaw_selected(c, id, value))
 	save_requested.emit()
+	if added_fx_mastery and is_instance_valid(self) and rules.fx_mastery_target(ctx.doc.raw()).is_empty():
+		await _choose_fx_mastery_skill()
 
 
 ## One entry per cost tier, so a perk offering 4 or 8 points appears twice with

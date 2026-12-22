@@ -167,30 +167,55 @@ static func build_fx(
 	container: Container,
 	ctx: SheetContext,
 	on_roll: Callable,
-	on_detail: Callable
-) -> void:
+	on_detail: Callable,
+	on_save: Callable = Callable()
+) -> Dictionary:
 	var rules: AlternityRules = ctx.rules
 	var palette := ctx.palette
 	var raw := ctx.doc.raw()
 	if not rules.fx.is_fx_active(raw):
-		return
+		return {}
 
 	var selected: Array = rules.fx.selected_fx_skills(raw)
 	if selected.is_empty():
-		return
+		return {}
 
 	var box := Widgets.section(container, "FX", palette)
 
-	var pool: int = rules.fx.total_energy_pool(raw)
-	var pool_bonus: int = rules.fx.energy_pool_bonus(raw)
-	var pool_text := str(pool)
-	if pool_bonus > 0:
-		pool_text = "%d (+%d from achievement)" % [pool, pool_bonus]
-	var drain: int = rules.fx.permanent_fx_energy_drain(raw)
-	Widgets.metric(box, "Energy pool", pool_text, palette)
-	if drain > 0:
-		Widgets.metric(box, "Reserved by permanent powers", "-%d" % drain, palette)
-		Widgets.metric(box, "Usable", str(maxi(0, pool - drain)), palette)
+	var pool_info: Dictionary = rules.fx.fx_energy(raw.duplicate(true))
+	var total_pool: int = AlternityNum.as_int(pool_info.get("max", rules.fx.total_energy_pool(raw)))
+	var reserved: int = AlternityNum.as_int(pool_info.get("reserved", 0))
+	var spendable: int = AlternityNum.as_int(pool_info.get("spendable", 0))
+	var used: int = AlternityNum.as_int(pool_info.get("used", 0))
+	if reserved > 0:
+		Widgets.metric(box, "Held by permanent powers", "%d of %d" % [reserved, total_pool], palette)
+
+	var pending_host: VBoxContainer = null
+	var fx_tracker: DamageTrack = null
+	if spendable > 0:
+		pending_host = VBoxContainer.new()
+		pending_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		box.add_child(pending_host)
+		render_pending_fx(pending_host, ctx)
+
+		var display_used := effective_fx_energy_used(ctx, used)
+		fx_tracker = DamageTrack.new()
+		fx_tracker.name = "SummaryFxEnergyTrack"
+		box.add_child(fx_tracker)
+		fx_tracker.setup(palette, "FX Energy spent", display_used, spendable)
+		fx_tracker.value_changed.connect(func(value: int):
+			if ctx != null and ctx.table != null and ctx.table.is_connected_to_table():
+				ctx.table.request_fx_energy_change(value)
+				return
+			ctx.doc.apply([CharacterDoc.FX], func(c): rules.fx.set_energy_used(c, value))
+			if on_save.is_valid():
+				on_save.call())
+	else:
+		var pool_bonus: int = rules.fx.energy_pool_bonus(raw)
+		var pool_text := str(total_pool)
+		if pool_bonus > 0:
+			pool_text = "%d (+%d from achievement)" % [total_pool, pool_bonus]
+		Widgets.metric(box, "Energy pool", pool_text, palette)
 
 	var grid := GridContainer.new()
 	grid.columns = 6
@@ -230,6 +255,82 @@ static func build_fx(
 		for effect in perms:
 			_build_permanent_effect(box, effect, palette)
 
+	return {
+		"tracker": fx_tracker,
+		"pending_host": pending_host,
+	}
+
+
+static func effective_fx_energy_used(ctx: SheetContext, fallback_used: int) -> int:
+	if ctx != null and ctx.table != null and ctx.table.has_pending_fx_energy_request():
+		return AlternityNum.as_int(
+			ctx.table.pending_fx_energy_request.get("after_energy_used", fallback_used),
+			fallback_used
+		)
+	return fallback_used
+
+
+static func render_pending_fx(container: Container, ctx: SheetContext) -> void:
+	if container == null or not is_instance_valid(container):
+		return
+	for child in container.get_children():
+		child.hide()
+		child.queue_free()
+	if ctx == null or ctx.table == null or not ctx.table.has_pending_fx_energy_request():
+		return
+	var req: Dictionary = ctx.table.pending_fx_energy_request
+	var summary_text := String(req.get("summary", "FX energy change")).strip_edges()
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.add_theme_stylebox_override("panel", Widgets.flat_style(ctx.palette.surface_soft, ctx.palette.warning, 6))
+	container.add_child(card)
+
+	var margin := MarginContainer.new()
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, Widgets.GAP_ROW)
+	card.add_child(margin)
+
+	var row := HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("separation", Widgets.GAP_ROW)
+	margin.add_child(row)
+
+	var lbl := Widgets.text(
+		row,
+		"Waiting for GM approval: %s" % summary_text,
+		ctx.palette,
+		Widgets.FONT_CAPTION,
+		ctx.palette.warning
+	)
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.custom_minimum_size = Vector2(1, 0)
+
+	var cancel_btn := Button.new()
+	cancel_btn.name = "CancelFxEnergyRequestButton"
+	cancel_btn.text = "Cancel"
+	cancel_btn.custom_minimum_size = Vector2(72, 30)
+	cancel_btn.size_flags_horizontal = Control.SIZE_SHRINK_END
+	cancel_btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	cancel_btn.pressed.connect(func():
+		if ctx != null and ctx.table != null:
+			ctx.table.cancel_fx_energy_request())
+	row.add_child(cancel_btn)
+
+
+static func sync_fx_tracker(tracker: DamageTrack, pending_host: Container, ctx: SheetContext) -> void:
+	if ctx == null or ctx.doc == null or ctx.rules == null:
+		return
+	if pending_host != null and is_instance_valid(pending_host):
+		render_pending_fx(pending_host, ctx)
+	if tracker != null and is_instance_valid(tracker):
+		var pool_info: Dictionary = ctx.rules.fx.fx_energy(ctx.doc.raw().duplicate(true))
+		var committed_used := AlternityNum.as_int(pool_info.get("used", 0))
+		var display_used := effective_fx_energy_used(ctx, committed_used)
+		if tracker.value() != display_used:
+			tracker.set_value(display_used)
+
 
 static func _build_necromancy_callout(
 	parent: Container,
@@ -259,26 +360,38 @@ static func _build_necromancy_callout(
 	title.add_theme_font_size_override("font_size", Widgets.FONT_BODY)
 	vbox.add_child(title)
 
-	var z_limit := ctx.rules.fx.zombie_control_limit(raw)
-	var z_bonus := ctx.rules.fx.zombie_durability_bonus(raw)
-	var bonus_text := " (+%d to minion durability tracks)" % z_bonus if z_bonus > 0 else ""
-	var info1 := Widgets.muted_text(
-		vbox,
-		"• Zombie Control Limit (Animate Dead): %d minions max%s." % [z_limit, bonus_text],
-		palette,
-		Widgets.FONT_CAPTION
-	)
-	info1.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	info1.custom_minimum_size = Vector2(1, 0)
+	if ctx.rules.fx.is_fx_skill_selected(raw, "Animate dead"):
+		var z_limit := ctx.rules.fx.zombie_control_limit(raw)
+		var z_bonus := ctx.rules.fx.zombie_durability_bonus(raw)
+		var bonus_text := " (+%d to all zombie durability ratings)" % z_bonus if z_bonus > 0 else ""
+		var info1 := Widgets.muted_text(
+			vbox,
+			"• Animate Dead Control Limit: %d slot%s (equals skill rank; scaled by brain mass)%s." % [z_limit, "" if z_limit == 1 else "s", bonus_text],
+			palette,
+			Widgets.FONT_CAPTION
+		)
+		info1.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		info1.custom_minimum_size = Vector2(1, 0)
 
 	var info2 := Widgets.muted_text(
 		vbox,
-		"• Life Force Substitution: If FX energy is exhausted, you may substitute 2 Fatigue points per 1 missing FX point to cast Necromancy spells.",
+		"• Life Force Substitution: If FX energy is exhausted, you may substitute 2 Fatigue points per 1 missing FX point to cast Necromancy spells (or draw from a filled Life Battery).",
 		palette,
 		Widgets.FONT_CAPTION
 	)
 	info2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info2.custom_minimum_size = Vector2(1, 0)
+
+	var xeno := ctx.rules.fx.necromancy_alien_chemistry_penalty(raw)
+	var xeno_step := AlternityNum.as_int(xeno.get("step", 5))
+	var info3 := Widgets.muted_text(
+		vbox,
+		"• Critical Failure Backfire: A natural 20 forces a Personality feat check; failure inflicts Poor Looks, Obsessed, or Phobia (stackable). Alien chemistry: +%d step%s." % [xeno_step, "" if xeno_step == 1 else "s"],
+		palette,
+		Widgets.FONT_CAPTION
+	)
+	info3.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	info3.custom_minimum_size = Vector2(1, 0)
 
 
 static func _add_summary_fx_row(

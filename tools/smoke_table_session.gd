@@ -51,6 +51,9 @@ func _run() -> void:
 	await _test_private_line()
 	await _test_ap_lands_on_the_committed_hero()
 	await _test_gm_grants_perk_and_flaw()
+	await _test_player_durability_approval_flow()
+	await _test_gm_marks_damage_in_character_view()
+	await _test_fx_energy_approval_and_gm_edit()
 	await _test_a_round_of_combat()
 	await _test_an_attack_lands()
 	await _test_simultaneous_phase_damage()
@@ -522,6 +525,251 @@ func _test_gm_grants_perk_and_flaw() -> void:
 		sheet._select_tab("perks_flaws")
 		await process_frame
 		check_eq(pf_btn.text, "Perks/Flaws", "opening Perks/Flaws clears the badge")
+
+
+func _test_player_durability_approval_flow() -> void:
+	var gm = _gm_screen()
+	var table = _table()
+	var sheet = _player_sheet()
+	if not check(gm != null and table != null and sheet != null and table.doc != null, "player and GM are ready for durability approval flow"):
+		return
+
+	sheet._select_tab("summary")
+	await process_frame
+	var summary_tab = sheet._instances.get("summary")
+	if not check(summary_tab != null and summary_tab._damage_trackers.has("wound"), "summary tab has a wound tracker"):
+		return
+
+	var wound_tracker: DamageTrack = summary_tab._damage_trackers["wound"]
+	var rejected := []
+	table.durability_request_rejected.connect(func(msg: String): rejected.append(msg))
+	var applied := []
+	table.damage_changed_by_table.connect(func(src: String, msg: String): applied.append([src, msg]))
+
+	# 1. Player marks 2 wounds while at the table -> pending GM alert, doc untouched.
+	wound_tracker.set_value(2)
+	wound_tracker.value_changed.emit(2)
+	check_eq(AlternityNum.as_int(table.doc.raw().get("damage", {}).get("wound", -1)), 0, "unapproved edit does not mutate character doc yet")
+	check_true(table.has_pending_durability_request(), "player holds a pending durability request")
+
+	var alert_arrived := await _wait_for(func(): return gm._pending_durability.size() == 1)
+	check_true(alert_arrived, "GM receives a durability approval alert")
+	if not alert_arrived:
+		return
+	check_true(gm._durability_alerts_section.visible, "GM durability alerts section is visible")
+	check_true(String(gm._pending_durability[0].get("summary", "")).contains("Wound 0 -> 2"), "GM alert describes the requested wound change")
+
+	# 2. GM rejects -> player reverts tracker and receives rejection notice.
+	gm._on_reject_durability_pressed(gm._pending_durability[0])
+	var rej_arrived := await _wait_for(func(): return rejected.size() > 0)
+	check_true(rej_arrived, "GM rejection reaches the player")
+	check_false(table.has_pending_durability_request(), "pending request clears after rejection")
+	check_eq(AlternityNum.as_int(table.doc.raw().get("damage", {}).get("wound", -1)), 0, "rejected wound change leaves character doc unchanged")
+	check_eq(wound_tracker.value(), 0, "summary wound tracker reverts to committed value after rejection")
+	check_false(gm._durability_alerts_section.visible, "GM durability alerts section hides once resolved")
+
+	# 3. Player requests 1 wound and GM accepts -> applies to player sheet, disk, GM roster, and public seats.
+	wound_tracker.set_value(1)
+	wound_tracker.value_changed.emit(1)
+	alert_arrived = await _wait_for(func(): return gm._pending_durability.size() == 1)
+	check_true(alert_arrived, "second durability request reaches the GM")
+	if not alert_arrived:
+		return
+	gm._on_accept_durability_pressed(gm._pending_durability[0])
+
+	var accepted := await _wait_for(func():
+		return applied.size() > 0 and AlternityNum.as_int(table.doc.raw().get("damage", {}).get("wound", 0)) == 1)
+	check_true(accepted, "GM approval applies the wound change to the player's sheet")
+	check_false(table.has_pending_durability_request(), "pending request clears after approval")
+	check_eq(String(applied[0][0]), "player_approved", "approval records player_approved source")
+
+	var reloaded = _player_shell.store.load_doc(table.doc.source_file)
+	check(reloaded != null, "hero saved to disk after approved durability change")
+	if reloaded != null:
+		check_eq(AlternityNum.as_int(reloaded.raw().get("damage", {}).get("wound", 0)), 1, "approved wound persists on disk")
+
+	var gm_snap := CharacterSnapshot.character_of(gm.session().committed_character(_joined_player_id))
+	check_eq(AlternityNum.as_int(gm_snap.get("damage", {}).get("wound", 0)), 1, "GM roster snapshot reflects approved wound")
+
+	var roster_synced := await _wait_for(func():
+		for seat in table.transport.table_seats():
+			if String(seat.get("player_id", "")) == _joined_player_id:
+				return AlternityNum.as_int(seat.get("durability", {}).get("wound", 0)) == 1
+		return false)
+	check_true(roster_synced, "public table roster reflects the player's updated wound durability")
+
+
+func _test_gm_marks_damage_in_character_view() -> void:
+	var gm = _gm_screen()
+	var table = _table()
+	if not check(gm != null and table != null and table.doc != null, "player and GM are ready for GM sheet damage edit"):
+		return
+
+	var applied := []
+	table.damage_changed_by_table.connect(func(src: String, msg: String): applied.append([src, msg]))
+
+	# GM opens player's sheet via CHARACTER_VIEW_ROUTE, marks Stun = 2 & Wound = 0, and presses Done.
+	var editor := func() -> void:
+		await process_frame
+		await process_frame
+		var route = _gm_shell.router._host.top_route()
+		if route != null and route._tab != null:
+			var stun_tr: DamageTrack = route._tab._damage_trackers.get("stun")
+			var wound_tr: DamageTrack = route._tab._damage_trackers.get("wound")
+			if stun_tr != null:
+				stun_tr.set_value(2)
+				stun_tr.value_changed.emit(2)
+			if wound_tr != null:
+				wound_tr.set_value(0)
+				wound_tr.value_changed.emit(0)
+			if route._close_button != null:
+				route._close_button.pressed.emit()
+	editor.call_deferred()
+
+	await gm._on_open_sheet_pressed(_joined_player_id)
+
+	var gm_snap := CharacterSnapshot.character_of(gm.session().committed_character(_joined_player_id))
+	check_eq(AlternityNum.as_int(gm_snap.get("damage", {}).get("stun", -1)), 2, "GM marking stun and pressing Done updates GM snapshot")
+	check_eq(AlternityNum.as_int(gm_snap.get("damage", {}).get("wound", -1)), 0, "GM clearing wound and pressing Done updates GM snapshot")
+
+	var landed := await _wait_for(func():
+		return applied.size() > 0 \
+			and AlternityNum.as_int(table.doc.raw().get("damage", {}).get("stun", -1)) == 2 \
+			and AlternityNum.as_int(table.doc.raw().get("damage", {}).get("wound", -1)) == 0)
+	check_true(landed, "GM damage edit from character view propagates to the player's sheet")
+	if landed:
+		check_eq(String(applied[0][0]), "gm", "damage event is attributed to the GM")
+		var reloaded = _player_shell.store.load_doc(table.doc.source_file)
+		if reloaded != null:
+			check_eq(AlternityNum.as_int(reloaded.raw().get("damage", {}).get("stun", -1)), 2, "GM damage edit persists to player disk")
+
+	var roster_synced := await _wait_for(func():
+		for seat in table.transport.table_seats():
+			if String(seat.get("player_id", "")) == _joined_player_id:
+				return AlternityNum.as_int(seat.get("durability", {}).get("stun", -1)) == 2
+		return false)
+	check_true(roster_synced, "GM damage edit reflects in public table roster for everyone")
+
+	# Reset stun back to 0 via GM character view so downstream combat tests start unhurt.
+	var clearer := func() -> void:
+		await process_frame
+		await process_frame
+		var route = _gm_shell.router._host.top_route()
+		if route != null and route._tab != null:
+			var stun_tr: DamageTrack = route._tab._damage_trackers.get("stun")
+			if stun_tr != null:
+				stun_tr.set_value(0)
+				stun_tr.value_changed.emit(0)
+			if route._close_button != null:
+				route._close_button.pressed.emit()
+	clearer.call_deferred()
+	await gm._on_open_sheet_pressed(_joined_player_id)
+	await _wait_for(func(): return AlternityNum.as_int(table.doc.raw().get("damage", {}).get("stun", -1)) == 0)
+
+
+func _test_fx_energy_approval_and_gm_edit() -> void:
+	var gm = _gm_screen()
+	var table = _table()
+	var sheet = _player_sheet()
+	if not check(gm != null and table != null and sheet != null and table.doc != null, "player and GM are ready for FX energy flow"):
+		return
+
+	var rules = _player_shell.rules
+	# Give the hero an active FX talent, pool, and one FX power so the Summary FX section renders.
+	table.doc.apply([CharacterDoc.FX], func(c):
+		rules.fx.set_fx_talent(c, true)
+		rules.fx.set_energy_pool(c, 10)
+		rules.fx.set_energy_used(c, 0)
+		rules.fx.add_fx_skill(c, "Fortitude")
+	)
+	await _wait_for(func():
+		var snap := CharacterSnapshot.character_of(gm.session().committed_character(_joined_player_id))
+		return rules.fx.is_fx_active(snap) and rules.fx.total_energy_pool(snap) == 10)
+
+	sheet._select_tab("summary")
+	await process_frame
+	var summary_tab = sheet._instances.get("summary")
+	if not check(summary_tab != null and summary_tab._fx_energy_tracker != null, "Summary tab renders the square FX energy tracker"):
+		return
+
+	var fx_tracker: DamageTrack = summary_tab._fx_energy_tracker
+	var rejected := []
+	table.fx_energy_request_rejected.connect(func(msg: String): rejected.append(msg))
+	var applied := []
+	table.fx_energy_changed_by_table.connect(func(src: String, msg: String): applied.append([src, msg]))
+
+	# 1. Player marks 3 FX energy spent -> pending GM alert, doc stays at 0.
+	fx_tracker.set_value(3)
+	fx_tracker.value_changed.emit(3)
+	check_eq(rules.fx.energy_used(table.doc.raw()), 0, "unapproved FX energy edit does not mutate character doc yet")
+	check_true(table.has_pending_fx_energy_request(), "player holds a pending FX energy request")
+
+	var alert_arrived := await _wait_for(func(): return gm._pending_durability.size() == 1)
+	check_true(alert_arrived, "GM receives an approval alert for FX energy change")
+	if not alert_arrived:
+		return
+	check_eq(String(gm._pending_durability[0].get("category", "")), "fx_energy", "GM alert is categorised as fx_energy")
+	check_true(String(gm._pending_durability[0].get("summary", "")).contains("0 -> 3"), "GM alert describes the FX energy diff")
+
+	# 2. GM rejects -> tracker snaps back to 0.
+	gm._on_reject_durability_pressed(gm._pending_durability[0])
+	var rej_arrived := await _wait_for(func(): return rejected.size() > 0)
+	check_true(rej_arrived, "GM rejection of FX energy reaches the player")
+	check_false(table.has_pending_fx_energy_request(), "pending FX request clears after rejection")
+	check_eq(rules.fx.energy_used(table.doc.raw()), 0, "rejected FX energy change leaves doc untouched")
+	check_eq(fx_tracker.value(), 0, "Summary FX tracker reverts to committed value after rejection")
+
+	# 3. Player requests 2 FX energy spent and GM accepts -> applies across sheet, disk, GM, and table log.
+	fx_tracker.set_value(2)
+	fx_tracker.value_changed.emit(2)
+	alert_arrived = await _wait_for(func(): return gm._pending_durability.size() == 1)
+	check_true(alert_arrived, "second FX energy request reaches the GM")
+	if not alert_arrived:
+		return
+	gm._on_accept_durability_pressed(gm._pending_durability[0])
+
+	var accepted := await _wait_for(func():
+		return applied.size() > 0 and rules.fx.energy_used(table.doc.raw()) == 2)
+	check_true(accepted, "GM approval applies FX energy change to player's sheet")
+	check_eq(String(applied[0][0]), "player_approved", "FX energy approval records player_approved source")
+
+	var roster_synced := await _wait_for(func():
+		for seat in table.transport.table_seats():
+			if String(seat.get("player_id", "")) == _joined_player_id:
+				return AlternityNum.as_int(seat.get("fx_energy", {}).get("used", -1)) == 2
+		return false)
+	check_true(roster_synced, "public table roster reflects approved FX energy")
+
+	var saw_fx_log := false
+	for event in table.recent():
+		if String(event.get("kind", "")) == Session.EVENT_FX_ENERGY_CHANGE:
+			saw_fx_log = true
+			break
+	check_true(saw_fx_log, "approved FX energy change is announced in the table log")
+
+	# 4. GM adjusts FX energy inside CharacterViewRoute and presses Done -> propagates back to player.
+	var editor := func() -> void:
+		await process_frame
+		await process_frame
+		var route = _gm_shell.router._host.top_route()
+		if route != null and route._tab != null and route._tab._fx_energy_tracker != null:
+			var tr: DamageTrack = route._tab._fx_energy_tracker
+			tr.set_value(4)
+			tr.value_changed.emit(4)
+			if route._close_button != null:
+				route._close_button.pressed.emit()
+	editor.call_deferred()
+	await gm._on_open_sheet_pressed(_joined_player_id)
+
+	var gm_updated := await _wait_for(func(): return rules.fx.energy_used(table.doc.raw()) == 4)
+	check_true(gm_updated, "GM FX energy edit in character view applies to the player's sheet on Done")
+
+	# Verify Roll Now button padding on CharacterSheetScreen banner.
+	var roll_normal := sheet._banner_roll_btn.get_theme_stylebox("normal") as StyleBoxFlat
+	var roll_hover := sheet._banner_roll_btn.get_theme_stylebox("hover") as StyleBoxFlat
+	if roll_normal != null and roll_hover != null:
+		check_true(roll_normal.content_margin_left >= 12.0, "banner Roll Now normal style has horizontal padding")
+		check_eq(roll_normal.content_margin_left, roll_hover.content_margin_left, "banner Roll Now keeps identical padding on hover")
 
 
 # --- Combat ----------------------------------------------------------------

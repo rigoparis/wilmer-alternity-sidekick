@@ -58,6 +58,7 @@ var player_id: String = ""
 ## alongside it because the GM's device may not have this character and cannot
 ## turn an id into "Athletics - Climb" on its own.
 var skill_id: int = -1
+var fx_skill_name: String = ""
 var skill_label: String = ""
 
 ## The hero's score for this skill. Read-only to everyone but the player's own
@@ -78,6 +79,10 @@ var gm_step: int = 0
 ## Why the GM ruled as they did. Optional, and worth more than the number in a
 ## log read a month later.
 var reason: String = ""
+
+## Structured skill-specific check metadata (e.g. Throw plan or Track setup/GM
+## parameters) carried from player request -> GM ruling -> post-roll resolver.
+var check_context: Dictionary = {}
 
 ## Set once the dice settle. See RollResult and rules.resolve_check().
 var result: Dictionary = {}
@@ -102,6 +107,8 @@ func _init(from_player: String = "", origin_kind: String = ORIGIN_PLAYER) -> voi
 static func request(from_player: String, skill: Dictionary, score: Dictionary, label: String) -> SkillCheck:
 	var check := SkillCheck.new(from_player, ORIGIN_PLAYER)
 	check.skill_id = AlternityNum.as_int(skill.get("id", -1), -1)
+	if check.skill_id < 0:
+		check.fx_skill_name = String(skill.get("name", ""))
 	check.skill_label = label
 	check.ordinary = AlternityNum.as_int(score.get("ordinary", 0))
 	check.good = AlternityNum.as_int(score.get("good", 0))
@@ -116,9 +123,10 @@ static func request(from_player: String, skill: Dictionary, score: Dictionary, l
 ## The score is unknown here -- the GM's device does not hold the character --
 ## so it is filled in by the player's device when it accepts. Until then the
 ## check knows what to roll but not what to roll against.
-static func call_for(skill_label_text: String, step: int, why: String = "", skill: int = -1) -> SkillCheck:
+static func call_for(skill_label_text: String, step: int, why: String = "", skill: int = -1, fx_name: String = "") -> SkillCheck:
 	var check := SkillCheck.new("", ORIGIN_GM)
 	check.skill_id = skill
+	check.fx_skill_name = fx_name
 	check.skill_label = skill_label_text
 	check.gm_step = clampi(step, MIN_STEP, MAX_STEP)
 	check.reason = why
@@ -127,11 +135,14 @@ static func call_for(skill_label_text: String, step: int, why: String = "", skil
 
 ## The GM's answer to a request. Returns false if this check was not waiting for
 ## one, so a ruling arriving twice cannot move a resolved check backwards.
-func rule(step: int, why: String = "") -> bool:
+func rule(step: int, why: String = "", context_updates: Dictionary = {}) -> bool:
 	if state != STATE_PENDING:
 		return false
 	gm_step = clampi(step, MIN_STEP, MAX_STEP)
 	reason = why
+	if not context_updates.is_empty():
+		for k in context_updates:
+			check_context[k] = context_updates[k]
 	state = STATE_READY
 	return true
 
@@ -198,6 +209,7 @@ func to_dict() -> Dictionary:
 		"state": state,
 		"player_id": player_id,
 		"skill_id": skill_id,
+		"fx_skill_name": fx_skill_name,
 		"skill_label": skill_label,
 		"ordinary": ordinary,
 		"good": good,
@@ -207,6 +219,7 @@ func to_dict() -> Dictionary:
 		"gm_step": gm_step,
 		"total_step": total_step(),
 		"reason": reason,
+		"check_context": check_context.duplicate(true),
 		"result": result.duplicate(true),
 		"created_at": created_at,
 	}
@@ -219,6 +232,7 @@ static func from_dict(data: Dictionary) -> SkillCheck:
 	check.state = String(data.get("state", STATE_PENDING))
 	check.player_id = String(data.get("player_id", ""))
 	check.skill_id = AlternityNum.as_int(data.get("skill_id", -1), -1)
+	check.fx_skill_name = String(data.get("fx_skill_name", ""))
 	check.skill_label = String(data.get("skill_label", ""))
 	check.ordinary = AlternityNum.as_int(data.get("ordinary", 0))
 	check.good = AlternityNum.as_int(data.get("good", 0))
@@ -228,6 +242,8 @@ static func from_dict(data: Dictionary) -> SkillCheck:
 	check.step_breakdown = bd.duplicate(true) if typeof(bd) == TYPE_ARRAY else []
 	check.gm_step = AlternityNum.as_int(data.get("gm_step", 0))
 	check.reason = String(data.get("reason", ""))
+	var ctx_dict = data.get("check_context", {})
+	check.check_context = ctx_dict.duplicate(true) if typeof(ctx_dict) == TYPE_DICTIONARY else {}
 	check.created_at = AlternityNum.as_int(data.get("created_at", 0))
 	var stored = data.get("result", {})
 	check.result = stored.duplicate(true) if typeof(stored) == TYPE_DICTIONARY else {}
